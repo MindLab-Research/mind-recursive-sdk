@@ -281,6 +281,8 @@ class TestTrainingStep:
         assert body["type"] == "sampler_weights"
         assert body["name"] == "sampler-001"
         assert body["metadata"] == {"val_loss": "0.125"}
+        assert body["training_model_id"] == tc.model_id
+        assert body["base_model"] == "Qwen/Qwen3.8-27B"
 
     def test_a_training_state_save_reports_a_checkpoint(self, service, relay, monkeypatch):
         records: list[tuple[str, dict]] = []
@@ -296,6 +298,9 @@ class TestTrainingStep:
             for kind, body in records
             if kind == "artifact"
         ] == [("artifact", "checkpoint", path)]
+        body = next(body for kind, body in records if kind == "artifact")
+        assert body["training_model_id"] == tc.model_id
+        assert body["base_model"] == "Qwen/Qwen3.8-27B"
 
     def test_creating_a_trainer_registers_it(self, service, relay, monkeypatch):
         """The SDK holds the ids, so the console should not depend on the caller."""

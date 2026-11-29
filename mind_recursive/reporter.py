@@ -290,12 +290,17 @@ class Reporter:
         version: str | None = None,
         description: str | None = None,
         metadata: dict[str, Any] | None = None,
+        training_model_id: str | None = None,
+        base_model: str | None = None,
     ) -> None:
         """Record a produced artefact by reference. Append-only.
 
         Only the pointer is kept; the bytes are never fetched. ``uri`` must
         carry a scheme -- ``mint://``, ``oss://``, ``hf://``, ``https://``.
         Upstream rejects a bare string, ``javascript:`` and ``data:``.
+
+        ``training_model_id`` and ``base_model`` name the trainer that produced
+        the artefact. The console needs both to offer resume and deploy.
         """
         try:
             text = str(uri)
@@ -307,6 +312,8 @@ class Reporter:
                 ("version", version),
                 ("description", description),
                 ("metadata", metadata),
+                ("training_model_id", training_model_id),
+                ("base_model", base_model),
             ):
                 if value is not None:
                     body[key] = value

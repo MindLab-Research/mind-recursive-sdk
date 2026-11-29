@@ -270,6 +270,19 @@ class TestArtifact:
         assert body["uri"] == "mint://run-abc/sampler/step-100"
         assert body["type"] == "sampler_weights"
         assert body["metadata"] == {"step": 100}
+        assert "training_model_id" not in body
+        assert "base_model" not in body
+
+    def test_artifact_carries_the_producing_trainer(self, service, recorded):
+        service.artifact(
+            "mint://run-abc/adapters/step-100",
+            type="sampler_weights",
+            training_model_id="run-abc",
+            base_model="Qwen/Qwen3.8-27B",
+        )
+        body = _only(recorded, "artifact")
+        assert body["training_model_id"] == "run-abc"
+        assert body["base_model"] == "Qwen/Qwen3.8-27B"
 
     def test_uri_without_a_scheme_is_rejected(self, service, caplog):
         """Upstream 400s a bare string; catching it here names the real cause."""

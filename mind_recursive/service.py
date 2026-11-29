@@ -1166,6 +1166,8 @@ class ServiceClient:
         version: str | None = None,
         description: str | None = None,
         metadata: dict[str, Any] | None = None,
+        training_model_id: str | None = None,
+        base_model: str | None = None,
     ) -> None:
         """Record a produced artefact by reference. Append-only.
 
@@ -1175,10 +1177,16 @@ class ServiceClient:
         Use this rather than printing a path you just produced, so the console
         records it too. ``save_weights_only`` and ``save_state`` already
         register their own result, so there is no need to re-register those.
+
+        ``training_model_id`` and ``base_model`` name the trainer that produced
+        the artefact. Pass both for a ``checkpoint`` or ``sampler_weights`` you
+        register yourself: the console offers resume and deploy only for
+        artefacts that carry them. Trainer saves fill them in.
         """
         self._reporter.artifact(
             uri, type=type, name=name, version=version,
             description=description, metadata=metadata,
+            training_model_id=training_model_id, base_model=base_model,
         )
 
     def summary(self, mapping: dict[str, Any] | None = None, /, **kwargs: Any) -> None:
