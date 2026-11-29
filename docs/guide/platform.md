@@ -84,6 +84,10 @@ uc.training.submit(dataset_version=..., base_model=..., config={...},
                    base_version_id=None, idempotency_key=None)       # Execution
 uc.training.retry(execution_id, continue_training=False, config=None)  # Execution
 
+# 算法包与超参字段
+uc.training.packages(kind=None)                     # list[TrainingPackage]
+uc.training.validate_config(config, kind="sft", package_version=None)  # TrainingPackage | None
+
 # 训练记录
 uc.training.list(state=None, updated_since=None, page=None, page_size=None)  # Page[Execution]
 uc.training.get(execution_id)                       # Execution
@@ -100,6 +104,30 @@ uc.training.metric_keys(execution_id)               # list[MetricKey]
 uc.training.result(execution_id)                    # ExecutionResult
 uc.training.events(execution_id, page=None, page_size=None)  # Page[ExecutionEvent]
 ```
+
+`config` 的字段名由算法包定义，不是 SDK 定义的。不确定字段名时先查：
+
+```python
+pkg = uc.training.packages("sft")[0]   # 最新 stable 在前
+print(pkg.package_version, pkg.fields)  # 例如 ['batch_size', 'learning_rate', 'lr_schedule', 'rank', 'save_every', ...]
+```
+
+`submit` 和带 `config` 的 `retry` 会先按算法包的 schema 在本地检查一遍（多一次 GET），
+字段名写错、类型或取值不对时直接抛 `TrainingConfigError`，不会发出提交请求。
+异常信息逐条列出问题和可用字段，`err.problems` / `err.accepted_fields` 可程序化读取：
+
+```python
+try:
+    uc.training.submit(dataset_version=..., base_model=..., config={"lora_rank": 16})
+except mr.TrainingConfigError as err:
+    print(err)
+    # config does not match sft package training--alpha--v2.2.0:
+    #   'lora_rank': not a field of this package
+    # accepted fields: batch_size, learning_rate, lr_schedule, rank, ...
+```
+
+服务端拒绝（code 120053）也抛 `TrainingConfigError`，信息里同样带出错字段和可用字段。
+`validate=False` 跳过本地检查；查询算法包失败时也会跳过，交给服务端检查。
 
 `config` 的字段由算法包定义，服务端按包的 schema 校验，SDK 不在本地校验。不传
 `package_version` 时用该训练类型最新的 stable 包。

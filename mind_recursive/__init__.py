@@ -90,6 +90,8 @@ from .platform import (
     ModelVersion,
     Page,
     PlatformCapabilities,
+    TrainingConfigError,
+    TrainingPackage,
     ValidationReport,
 )
 from .types import (
@@ -167,6 +169,7 @@ __all__ = [
     "ModelVersion",
     "Page",
     "PlatformCapabilities",
+    "TrainingPackage",
     "ValidationReport",
     # errors
     "MindRecursiveError",
@@ -187,5 +190,6 @@ __all__ = [
     "FutureTimeoutError",
     "SessionClosedError",
     "DatasetValidationError",
+    "TrainingConfigError",
     "DeploymentError",
 ]

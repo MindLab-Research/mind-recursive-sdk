@@ -40,6 +40,7 @@ from ._errors import (
     APIError,
     APITimeoutError,
     AuthenticationError,
+    BadRequestError,
     ConfigurationError,
     ConflictError,
     FutureTimeoutError,
@@ -58,6 +59,8 @@ __all__ = [
     "DatasetFinding",
     "ValidationReport",
     "DatasetValidationError",
+    "TrainingPackage",
+    "TrainingConfigError",
     "Execution",
     "ExecutionProgress",
     "MetricPoint",
@@ -91,6 +94,7 @@ _CODE_OK = 200
 _CODE_PERMISSION_DENIED = 100015
 _CODE_DATASET_NOT_FOUND = 140056
 _CODE_DATASET_REFERENCED = 140058
+_CODE_TRAINING_CONFIG_INVALID = 120053
 
 
 # -- wire helpers -------------------------------------------------------------
@@ -124,6 +128,8 @@ def _business_error(code: int, message: str, path: str, status: int) -> APIError
         return NotFoundError(text, **kwargs)
     if code == _CODE_DATASET_REFERENCED:
         return ConflictError(text, **kwargs)
+    if code == _CODE_TRAINING_CONFIG_INVALID:
+        return TrainingConfigError(text, **kwargs)
     return APIError(text, **kwargs)
 
 
@@ -297,6 +303,138 @@ class DatasetValidationError(MindRecursiveError):
         reason = dataset.failure_reason or "validation failed"
         super().__init__(f"dataset {dataset.dataset_version} failed: {reason}")
         self.dataset = dataset
+
+
+@dataclass
+class TrainingPackage:
+    """An algorithm package's declaration for one training kind (``GET /packages``).
+
+    ``config_schema`` is the JSON Schema the server checks ``config`` against;
+    :attr:`fields` lists the names it accepts.
+    """
+
+    kind: str
+    package_version: str
+    channel: str | None = None
+    display_name: str | None = None
+    resumable: bool = False
+    config_schema: dict[str, Any] = field(default_factory=dict)
+    created_at: int | None = None
+
+    @property
+    def fields(self) -> list[str]:
+        """Accepted ``config`` keys, sorted."""
+        props = self.config_schema.get("properties")
+        return sorted(props) if isinstance(props, dict) else []
+
+    @classmethod
+    def from_wire(cls, d: Mapping[str, Any]) -> TrainingPackage:
+        schema = d.get("config_schema")
+        return cls(
+            kind=d.get("kind") or "",
+            package_version=d.get("package_version") or "",
+            channel=_str(d.get("channel")),
+            display_name=_str(d.get("display_name")),
+            resumable=bool(d.get("resumable")),
+            config_schema=dict(schema) if isinstance(schema, dict) else {},
+            created_at=_int(d.get("created_at")),
+        )
+
+
+class TrainingConfigError(BadRequestError):
+    """``config`` does not match the algorithm package's schema.
+
+    Raised before anything is sent when the SDK can check locally, and for the
+    server's own rejection (code 120053). ``problems`` lists each mismatch and
+    ``accepted_fields`` the keys the package takes (empty when only the
+    server's message is known); ``str()`` includes both.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        problems: Sequence[str] = (),
+        accepted_fields: Sequence[str] = (),
+        package_version: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(message, **kwargs)
+        self.problems = list(problems)
+        self.accepted_fields = list(accepted_fields)
+        self.package_version = package_version
+
+
+def _schema_problems(schema: Mapping[str, Any], config: Mapping[str, Any]) -> list[str]:
+    """Check ``config`` the way the server's schema-v1 subset does.
+
+    Covers what the server enforces: undeclared keys (when
+    ``additionalProperties`` is false), ``required``, ``type``, ``enum``,
+    ``minimum``/``maximum``/``exclusiveMinimum``. The server stays the authority;
+    this only lets a mistake surface with every problem listed at once.
+    """
+    props = schema.get("properties")
+    props = props if isinstance(props, dict) else {}
+    problems: list[str] = []
+    if schema.get("additionalProperties") is False:
+        for key in sorted(k for k in config if k not in props):
+            problems.append(f"{key!r}: not a field of this package")
+    for key in schema.get("required") or []:
+        if key not in config and "default" not in (props.get(key) or {}):
+            problems.append(f"{key!r}: required")
+    for key in sorted(k for k in config if k in props):
+        prop = props[key] if isinstance(props[key], dict) else {}
+        value = config[key]
+        expected = prop.get("type")
+        if expected and not _type_matches(expected, value):
+            problems.append(f"{key!r}: expected {expected}, got {type(value).__name__} {value!r}")
+            continue
+        enum = prop.get("enum")
+        if isinstance(enum, list) and enum and not any(
+            type(value) is type(e) and value == e for e in enum
+        ):
+            problems.append(f"{key!r}: {value!r} is not one of {enum!r}")
+        if _is_number(value):
+            lo, hi, xlo = prop.get("minimum"), prop.get("maximum"), prop.get("exclusiveMinimum")
+            if _is_number(lo) and value < lo:
+                problems.append(f"{key!r}: {value!r} < minimum {lo!r}")
+            if _is_number(xlo) and value <= xlo:
+                problems.append(f"{key!r}: {value!r} must be > {xlo!r}")
+            if _is_number(hi) and value > hi:
+                problems.append(f"{key!r}: {value!r} > maximum {hi!r}")
+    return problems
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _type_matches(expected: str, value: Any) -> bool:
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "integer":
+        # json.dumps(2.0) is "2.0", which the server rejects as an integer.
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return _is_number(value)
+    return True
+
+
+def _config_error(package: TrainingPackage, problems: Sequence[str]) -> TrainingConfigError:
+    fields = package.fields
+    lines = [f"config does not match {package.kind} package {package.package_version}:"]
+    lines += [f"  {p}" for p in problems]
+    if fields:
+        lines.append("accepted fields: " + ", ".join(fields))
+    return TrainingConfigError(
+        "\n".join(lines),
+        problems=problems,
+        accepted_fields=fields,
+        package_version=package.package_version,
+        path="/training/runs",
+    )
 
 
 @dataclass
@@ -977,8 +1115,10 @@ class Training:
     A managed run executes on the platform: you give a dataset, a base model
     and a config, and get back an :class:`Execution`. Everything about the run
     afterwards -- listing your runs, waiting, cancelling, progress, metrics,
-    events -- is here too. The config is validated on the server against the
-    algorithm package's schema.
+    events -- is here too. ``config`` keys are defined by the algorithm
+    package, not by the SDK: :meth:`packages` lists them, and :meth:`submit`
+    checks ``config`` against that schema before sending, raising
+    :class:`TrainingConfigError` with the accepted field names.
 
     Example::
 
@@ -987,6 +1127,7 @@ class Training:
             base_model="Qwen/Qwen3.8-27B",
             config={"learning_rate": 1e-4, "num_epochs": 1},
         )
+        # unsure of a key name? uc.training.packages("sft")[0].fields
         run = uc.training.wait(run.execution_id)
         print(run.state, run.version_id)
 
@@ -998,6 +1139,59 @@ class Training:
 
     def __init__(self, api: _Platform) -> None:
         self._api = api
+
+    def packages(self, kind: str | None = None) -> list[TrainingPackage]:
+        """Algorithm packages you can train with, newest stable first.
+
+        Each kind has at most a stable and a beta entry. ``config_schema`` and
+        :attr:`TrainingPackage.fields` say which ``config`` keys it accepts.
+        """
+        path = "/packages"
+        d = _obj(self._api.call("GET", path, params={"kind": kind}), path)
+        return [TrainingPackage.from_wire(p) for p in d.get("list") or [] if isinstance(p, dict)]
+
+    def validate_config(
+        self,
+        config: Mapping[str, Any] | None,
+        *,
+        kind: str = "sft",
+        package_version: str | None = None,
+    ) -> TrainingPackage | None:
+        """Check ``config`` against the package :meth:`submit` would use.
+
+        Returns that package, or ``None`` when it is not listed (a pinned
+        version that is no longer stable/beta, or no stable package): the
+        server then checks on submit. Raises :class:`TrainingConfigError`
+        listing every problem and the accepted fields.
+        """
+        package = self._resolve_package(kind, package_version)
+        if package is not None and package.config_schema:
+            problems = _schema_problems(package.config_schema, config or {})
+            if problems:
+                raise _config_error(package, problems)
+        return package
+
+    def _resolve_package(self, kind: str, package_version: str | None) -> TrainingPackage | None:
+        # Same choice as the server and the CLI: a pinned version, else the newest stable.
+        for package in self.packages(kind):
+            if package.kind != kind:
+                continue
+            if package_version is not None and package.package_version == package_version:
+                return package
+            if package_version is None and package.channel == "stable":
+                return package
+        return None
+
+    def _precheck(
+        self, config: Mapping[str, Any] | None, kind: str, package_version: str | None
+    ) -> None:
+        try:
+            self.validate_config(config, kind=kind, package_version=package_version)
+        except TrainingConfigError:
+            raise
+        except APIError as exc:
+            # Lookup failed: send anyway, the server checks the same schema.
+            log.debug("config precheck skipped: %s", exc)
 
     def submit(
         self,
@@ -1012,13 +1206,16 @@ class Training:
         dataset_owner_uid: str | None = None,
         base_version_owner_uid: str | None = None,
         idempotency_key: str | None = None,
+        validate: bool = True,
     ) -> Execution:
         """Start a managed training run.
 
         Args:
             dataset_version: the dataset to train on.
             base_model: base model name; omit when continuing ``base_version_id``.
-            config: hyperparameters, as the algorithm package's schema defines them.
+            config: hyperparameters. Key names come from the algorithm package
+                (``uc.training.packages(kind)[0].fields``), e.g. ``rank`` and
+                ``lr_schedule``, not ``lora_rank`` / ``lr_scheduler_type``.
             kind: training kind, ``sft`` or ``grpo``.
             display_name: shown in run lists.
             package_version: pin an algorithm package; default is the newest stable.
@@ -1026,7 +1223,15 @@ class Training:
             dataset_owner_uid / base_version_owner_uid: use resources shared with you.
             idempotency_key: resubmitting with the same key returns the same run.
                 Generated per call when omitted, and reused on network retries.
+            validate: check ``config`` against the package schema first (one
+                extra GET). ``False`` leaves the check to the server.
+
+        Raises:
+            TrainingConfigError: ``config`` does not fit the package; the
+                message lists each problem and the accepted fields.
         """
+        if validate:
+            self._precheck(config, kind, package_version)
         body = {
             "dataset_version": dataset_version,
             "base_model": base_model,
@@ -1055,12 +1260,23 @@ class Training:
         config: Mapping[str, Any] | None = None,
         display_name: str | None = None,
         idempotency_key: str | None = None,
+        validate: bool = True,
     ) -> Execution:
         """Retry a finished run, as a new execution.
 
         ``continue_training=True`` resumes from the run's last checkpoint
-        instead of starting over (the package must be resumable).
+        instead of starting over (the package must be resumable). A ``config``
+        replaces the original one and is checked against the original run's
+        package when ``validate`` is true (raises :class:`TrainingConfigError`).
         """
+        if validate and config is not None:
+            try:
+                original = self.get(execution_id)
+            except APIError as exc:
+                log.debug("config precheck skipped: %s", exc)
+            else:
+                if original.package_version:
+                    self._precheck(config, original.train_kind or "sft", original.package_version)
         body: dict[str, Any] = {}
         if continue_training:
             body["continue_training"] = True

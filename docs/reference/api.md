@@ -83,8 +83,10 @@ UserClient(
 | `datasets.download(dataset_version, destination, *, timeout=600.0)` | `str` |
 | `datasets.update_note(dataset_version, note)` | `Dataset` |
 | `datasets.delete(dataset_version)` | `None` |
-| `training.submit(*, dataset_version=None, base_model=None, config=None, kind="sft", display_name=None, package_version=None, base_version_id=None, dataset_owner_uid=None, base_version_owner_uid=None, idempotency_key=None)` | `Execution` |
-| `training.retry(execution_id, *, continue_training=False, config=None, display_name=None, idempotency_key=None)` | `Execution` |
+| `training.submit(*, dataset_version=None, base_model=None, config=None, kind="sft", display_name=None, package_version=None, base_version_id=None, dataset_owner_uid=None, base_version_owner_uid=None, idempotency_key=None, validate=True)` | `Execution` |
+| `training.retry(execution_id, *, continue_training=False, config=None, display_name=None, idempotency_key=None, validate=True)` | `Execution` |
+| `training.packages(kind=None)` | `list[TrainingPackage]` |
+| `training.validate_config(config, *, kind="sft", package_version=None)` | `TrainingPackage \| None` |
 | `training.list(*, state=None, updated_since=None, page=None, page_size=None)` | `Page[Execution]` |
 | `training.get(execution_id)` | `Execution` |
 | `training.wait(execution_id, *, timeout=None, poll_interval=10.0)` | `Execution` |
@@ -367,6 +369,7 @@ MindRecursiveError
 │   ├── PermissionDeniedError
 │   ├── NotFoundError
 │   ├── BadRequestError
+│   │   └── TrainingConfigError
 │   ├── ConflictError
 │   ├── GoneError
 │   ├── PayloadTooLargeError
@@ -380,6 +383,9 @@ MindRecursiveError
 `APIError` 属性：`status`、`category`、`path`、`body`。
 `RequestFailedError` 属性：`error`、`category`、`request_id`。
 `FutureTimeoutError` 属性：`request_id`、`timeout`、`queue_state`。
+`TrainingConfigError` 属性：`problems`（逐条问题）、`accepted_fields`（算法包接受的字段）、`package_version`；
+托管训练 `config` 与算法包 schema 不符时抛出（本地预检或服务端 code 120053）。
+`TrainingPackage` 字段：`kind`、`package_version`、`channel`、`config_schema`；属性 `fields` 是可用字段名。
 
 ## 相关文档
 

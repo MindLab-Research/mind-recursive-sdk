@@ -542,3 +542,107 @@ def test_sse_parser_joins_multiline_data():
     lines = iter(["data: {\"a\":", "data: 1}", "", "data: [DONE]", ""])
     (obj,) = P._iter_sse(lines)
     assert obj == {"a": 1} and obj.a == 1
+
+
+SFT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "learning_rate": {"type": "number", "default": 1e-4, "exclusiveMinimum": 0},
+        "lr_schedule": {"type": "string", "default": "linear", "enum": ["linear", "cosine", "constant"]},
+        "rank": {"type": "integer", "default": 32, "minimum": 1},
+        "save_every": {"type": "integer", "default": 0},
+        "train_mlp": {"type": "boolean", "default": True},
+    },
+}
+PACKAGES = {"list": [
+    {"kind": "sft", "package_version": "training--alpha--v2.2.0", "channel": "stable",
+     "config_schema": SFT_SCHEMA, "created_at": "1700000000000"},
+    {"kind": "sft", "package_version": "training--alpha--v2.3.0b", "channel": "beta",
+     "config_schema": {"type": "object", "properties": {"rank": {"type": "integer"}}}},
+]}
+
+
+class TestTrainingConfigValidation:
+    def test_packages_lists_fields(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        pkgs = uc.training.packages("sft")
+        assert fake.to("/packages")[0].url.params["kind"] == "sft"
+        assert pkgs[0].package_version == "training--alpha--v2.2.0" and pkgs[0].created_at == 1700000000000
+        assert pkgs[0].fields == ["learning_rate", "lr_schedule", "rank", "save_every", "train_mlp"]
+
+    def test_wrong_names_rejected_before_submit(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        fake.route("POST", "/training/runs", ok(EXECUTION))
+        with pytest.raises(mind_recursive.TrainingConfigError) as ei:
+            uc.training.submit(dataset_version="ds-1", base_model="m", config={
+                "lora_rank": 16, "lr_scheduler_type": "cosine", "save_every_steps": 52,
+                "learning_rate": 1e-4})
+        err = ei.value
+        assert not fake.to("/training/runs")
+        assert isinstance(err, mind_recursive.BadRequestError)
+        assert err.package_version == "training--alpha--v2.2.0"
+        assert err.problems == [
+            "'lora_rank': not a field of this package",
+            "'lr_scheduler_type': not a field of this package",
+            "'save_every_steps': not a field of this package",
+        ]
+        assert "accepted fields: learning_rate, lr_schedule, rank, save_every, train_mlp" in str(err)
+
+    def test_value_problems_listed(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        with pytest.raises(mind_recursive.TrainingConfigError) as ei:
+            uc.training.validate_config({"rank": 0, "lr_schedule": "poly", "train_mlp": 1,
+                                         "learning_rate": 0, "save_every": 2.0})
+        assert ei.value.problems == [
+            "'learning_rate': 0 must be > 0",
+            "'lr_schedule': 'poly' is not one of ['linear', 'cosine', 'constant']",
+            "'rank': 0 < minimum 1",
+            "'save_every': expected integer, got float 2.0",
+            "'train_mlp': expected boolean, got int 1",
+        ]
+
+    def test_valid_config_is_sent_unchanged(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        fake.route("POST", "/training/runs", ok(EXECUTION))
+        cfg = {"rank": 16, "lr_schedule": "cosine", "save_every": 52, "learning_rate": 1e-4}
+        uc.training.submit(dataset_version="ds-1", base_model="m", config=cfg)
+        assert json.loads(fake.to("/training/runs")[0].content)["config"] == cfg
+
+    def test_pinned_version_uses_its_schema(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        fake.route("POST", "/training/runs", ok(EXECUTION))
+        uc.training.submit(dataset_version="ds-1", base_model="m",
+                           package_version="training--alpha--v2.3.0b", config={"anything": 1})
+        assert len(fake.to("/training/runs")) == 1
+
+    def test_lookup_failure_falls_back_to_server(self, fake, uc):
+        fake.route("POST", "/training/runs", ok(EXECUTION))
+        uc.training.submit(dataset_version="ds-1", base_model="m", config={"lora_rank": 1})
+        assert len(fake.to("/training/runs")) == 1
+
+    def test_validate_false_skips_lookup(self, fake, uc):
+        fake.route("POST", "/training/runs", ok(EXECUTION))
+        uc.training.submit(dataset_version="ds-1", base_model="m", config={"x": 1}, validate=False)
+        assert not fake.to("/packages")
+
+    def test_server_rejection_is_typed(self, fake, uc):
+        msg = ('config does not match the sft config_schema of package training--alpha--v2.2.0: '
+               'undeclared field "lora_rank"; accepted fields: rank')
+        fake.route("POST", "/training/runs", ok(None))
+        fake.routes[("POST", ENTRY + "/training/runs")] = httpx.Response(
+            200, json={"code": 120053, "message": msg})
+        with pytest.raises(mind_recursive.TrainingConfigError) as ei:
+            uc.training.submit(dataset_version="ds-1", base_model="m", config={"lora_rank": 1},
+                               validate=False)
+        assert ei.value.code == 120053 and "accepted fields: rank" in str(ei.value)
+
+    def test_retry_override_checked_against_original_package(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        fake.route("GET", "/executions/ex-1", ok({**EXECUTION, "frozen_package_version": "training--alpha--v2.2.0"}))
+        fake.route("POST", "/training/runs/ex-1/retry", ok(EXECUTION))
+        with pytest.raises(mind_recursive.TrainingConfigError):
+            uc.training.retry("ex-1", config={"lora_rank": 8})
+        assert not fake.to("/training/runs/ex-1/retry")
+        uc.training.retry("ex-1")  # no override: nothing to check
+        assert len(fake.to("/training/runs/ex-1/retry")) == 1
