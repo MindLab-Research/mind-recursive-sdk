@@ -275,6 +275,13 @@ class TestDatasets:
         rep = uc.datasets.validation_report("ds-1")
         assert rep.fatal_count == 1 and rep.findings[0].line == 3
 
+    def test_format_requirements(self, fake, uc):
+        fake.route("GET", "/datasets/format-requirements",
+                   ok({"type": "sft", "version": "1", "content": "SFT 数据集格式要求"}))
+        fr = uc.datasets.format_requirements()
+        assert (fr.type, fr.version, fr.content) == ("sft", "1", "SFT 数据集格式要求")
+        assert fake.to("/datasets/format-requirements")[0].url.params["type"] == "sft"
+
     def test_update_note(self, fake, uc):
         fake.route("PATCH", "/datasets/ds-1", ok({**DATASET, "note": "new"}))
         assert uc.datasets.update_note("ds-1", "new").note == "new"

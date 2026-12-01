@@ -245,6 +245,28 @@ class Dataset:
 
 
 @dataclass
+class DatasetFormatRequirements:
+    """The dataset file format the platform accepts.
+
+    ``content`` is plain text, meant to be copied as-is (for example into a
+    prompt for an LLM that prepares your data). ``version`` changes whenever
+    the text changes.
+    """
+
+    type: str
+    version: str
+    content: str
+
+    @classmethod
+    def from_wire(cls, d: Mapping[str, Any]) -> DatasetFormatRequirements:
+        return cls(
+            type=_str(d.get("type")) or "",
+            version=_str(d.get("version")) or "",
+            content=_str(d.get("content")) or "",
+        )
+
+
+@dataclass
 class DatasetFinding:
     """One validation finding. ``severity`` is ``fatal`` or ``warn``."""
 
@@ -927,6 +949,18 @@ class Datasets:
             path,
         )
         return ValidationReport.from_wire(d)
+
+    def format_requirements(self, *, type: str = "sft") -> DatasetFormatRequirements:
+        """The dataset format requirements for ``type`` (only ``sft`` for now).
+
+        Example::
+
+            print(uc.datasets.format_requirements().content)
+        """
+        path = "/datasets/format-requirements"
+        return DatasetFormatRequirements.from_wire(
+            _obj(self._api.call("GET", path, params={"type": type}), path)
+        )
 
     def update_note(self, dataset_version: str, note: str) -> Dataset:
         """Change the note (at most 80 characters). Nothing else is editable."""

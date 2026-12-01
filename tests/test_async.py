@@ -255,3 +255,23 @@ async def test_async_save_and_load_report_completion(monkeypatch):
     assert events[0]["data"]["path"] == path
     assert "ttl_seconds" not in events[0]["data"]
     assert events[1]["data"]["optimizer"] is False
+
+
+@pytest.mark.asyncio
+async def test_async_save_state_reports_ttl_and_trainer(monkeypatch):
+    """The async save reports the same artifact fields as the sync one."""
+    relay = FakeRelay()
+    service = build_async_service(relay)
+    records: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        service._reporter, "_record", lambda kind, body: records.append((kind, body))
+    )
+    trainer = await service.create_lora_trainer_async(base_model="Qwen/Qwen3.8-27B")
+
+    path = await trainer.save_state_async("async-state")
+
+    body = next(body for kind, body in records if kind == "artifact")
+    assert body["uri"] == path
+    assert body["ttl_seconds"] == 259200
+    assert body["training_model_id"] == trainer.model_id
+    assert body["base_model"] == "Qwen/Qwen3.8-27B"

@@ -1168,6 +1168,7 @@ class ServiceClient:
         metadata: dict[str, Any] | None = None,
         training_model_id: str | None = None,
         base_model: str | None = None,
+        ttl_seconds: int | None = None,
     ) -> None:
         """Record a produced artefact by reference. Append-only.
 
@@ -1182,11 +1183,16 @@ class ServiceClient:
         the artefact. Pass both for a ``checkpoint`` or ``sampler_weights`` you
         register yourself: the console offers resume and deploy only for
         artefacts that carry them. Trainer saves fill them in.
+
+        ``ttl_seconds`` is the lifetime given to MinT when the weights were
+        saved; the console shows the expiry and stops offering resume and
+        deploy once it passes. Trainer saves fill it in.
         """
         self._reporter.artifact(
             uri, type=type, name=name, version=version,
             description=description, metadata=metadata,
             training_model_id=training_model_id, base_model=base_model,
+            ttl_seconds=ttl_seconds,
         )
 
     def summary(self, mapping: dict[str, Any] | None = None, /, **kwargs: Any) -> None:

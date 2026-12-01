@@ -545,6 +545,7 @@ class LoraTrainer:
                 metadata=dict(user_metadata) if user_metadata else None,
                 training_model_id=self._model_id,
                 base_model=self._base_model,
+                ttl_seconds=ttl_seconds,
             )
             event_type, message, details = _save_lifecycle(
                 path, name=name, artifact_type=artifact_type, ttl_seconds=ttl_seconds
@@ -1002,6 +1003,9 @@ class LoraTrainer:
                 type=artifact_type,
                 name=name,
                 metadata=dict(user_metadata) if user_metadata else None,
+                training_model_id=self._model_id,
+                base_model=self._base_model,
+                ttl_seconds=ttl_seconds,
             )
         except Exception:  # noqa: BLE001 - reporting must not fail a save
             log.warning("artifact report failed for %s (ignored)", path)

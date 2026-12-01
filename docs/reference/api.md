@@ -80,6 +80,7 @@ UserClient(
 | `datasets.get(dataset_version, *, owner_uid=None)` | `Dataset` |
 | `datasets.rows(dataset_version, *, offset=None, limit=None, owner_uid=None)` | `list` |
 | `datasets.validation_report(dataset_version, *, offset=None, limit=None, owner_uid=None)` | `ValidationReport` |
+| `datasets.format_requirements(*, type="sft")` | `DatasetFormatRequirements` |
 | `datasets.download(dataset_version, destination, *, timeout=600.0)` | `str` |
 | `datasets.update_note(dataset_version, note)` | `Dataset` |
 | `datasets.delete(dataset_version)` | `None` |

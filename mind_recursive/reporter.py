@@ -292,6 +292,7 @@ class Reporter:
         metadata: dict[str, Any] | None = None,
         training_model_id: str | None = None,
         base_model: str | None = None,
+        ttl_seconds: int | None = None,
     ) -> None:
         """Record a produced artefact by reference. Append-only.
 
@@ -301,6 +302,8 @@ class Reporter:
 
         ``training_model_id`` and ``base_model`` name the trainer that produced
         the artefact. The console needs both to offer resume and deploy.
+        ``ttl_seconds`` is the lifetime the save asked MinT for; the console
+        shows when the weights expire. Omit it for weights that do not expire.
         """
         try:
             text = str(uri)
@@ -314,6 +317,7 @@ class Reporter:
                 ("metadata", metadata),
                 ("training_model_id", training_model_id),
                 ("base_model", base_model),
+                ("ttl_seconds", ttl_seconds),
             ):
                 if value is not None:
                     body[key] = value

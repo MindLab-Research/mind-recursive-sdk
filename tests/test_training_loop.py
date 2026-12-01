@@ -283,6 +283,8 @@ class TestTrainingStep:
         assert body["metadata"] == {"val_loss": "0.125"}
         assert body["training_model_id"] == tc.model_id
         assert body["base_model"] == "Qwen/Qwen3.8-27B"
+        # save_weights_only sends no TTL, so the weights do not expire.
+        assert "ttl_seconds" not in body
 
     def test_a_training_state_save_reports_a_checkpoint(self, service, relay, monkeypatch):
         records: list[tuple[str, dict]] = []
@@ -301,6 +303,22 @@ class TestTrainingStep:
         body = next(body for kind, body in records if kind == "artifact")
         assert body["training_model_id"] == tc.model_id
         assert body["base_model"] == "Qwen/Qwen3.8-27B"
+        # The default 72h TTL is reported so the console can show the expiry.
+        assert body["ttl_seconds"] == 259200
+
+    def test_an_explicit_ttl_is_reported_with_the_artifact(self, service, relay, monkeypatch):
+        records: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            service._reporter, "_record", lambda kind, body: records.append((kind, body))
+        )
+        tc = service.create_lora_trainer(base_model="Qwen/Qwen3.8-27B")
+
+        tc.save_state("state-ttl", ttl_seconds=600).result()
+        tc.save_state("state-forever", ttl_seconds=None).result()
+
+        bodies = [body for kind, body in records if kind == "artifact"]
+        assert bodies[0]["ttl_seconds"] == 600
+        assert "ttl_seconds" not in bodies[1]
 
     def test_creating_a_trainer_registers_it(self, service, relay, monkeypatch):
         """The SDK holds the ids, so the console should not depend on the caller."""

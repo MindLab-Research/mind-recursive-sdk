@@ -54,6 +54,7 @@ uc.datasets.list(type=None, page=None, page_size=None)              # Page[Datas
 uc.datasets.get(version, owner_uid=None)                            # Dataset
 uc.datasets.rows(version, offset=None, limit=None)                  # list[dict]
 uc.datasets.validation_report(version, offset=None, limit=None)     # ValidationReport
+uc.datasets.format_requirements(type="sft")                         # DatasetFormatRequirements（.content 为可复制的纯文本）
 uc.datasets.download(version, "out.jsonl")                          # str（本地路径）
 uc.datasets.update_note(version, "note")                            # Dataset
 uc.datasets.delete(version)

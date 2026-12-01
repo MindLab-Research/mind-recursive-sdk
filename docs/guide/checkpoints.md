@@ -38,6 +38,9 @@ state = trainer.save_state("step-500", ttl_seconds=None).result()
 `save_weights_only` 默认不带 `ttl_seconds`：这是留给长期保留的权重，需要按 TTL
 回收时自己传。
 
+SDK 登记产物时会把 `ttl_seconds` 一起上报，控制台「我的模型 · 训练模型」据此显示过期时间。
+过期的产物仍在列表里，标记为「已过期」，不能再部署或作为基础模型。
+
 命名规则：`name` 必须非空，只能包含 ASCII 字母、数字、`-`、`_`、`.`，且不能是
 `.` 或 `..`。SDK 在本地校验，不合法会抛 `ConfigurationError`，不会发请求。
 
