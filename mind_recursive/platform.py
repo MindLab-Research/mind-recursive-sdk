@@ -1184,6 +1184,16 @@ class Training:
         d = _obj(self._api.call("GET", path, params={"kind": kind}), path)
         return [TrainingPackage.from_wire(p) for p in d.get("list") or [] if isinstance(p, dict)]
 
+    def package(self, kind: str) -> TrainingPackage:
+        """The current stable package for ``kind`` (hyperparameter schema included).
+
+        Raises :class:`NotFoundError` when the kind has no stable package.
+        """
+        for package in self.packages(kind):
+            if package.kind == kind and package.channel == "stable":
+                return package
+        raise NotFoundError(f"no stable {kind} package", path="/packages")
+
     def validate_config(
         self,
         config: Mapping[str, Any] | None,

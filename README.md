@@ -19,6 +19,15 @@ uv add git+https://github.com/MindLab-Research/mind-recursive-sdk@main
 pip install git+https://github.com/MindLab-Research/mind-recursive-sdk@main
 ```
 
+### 命令行
+
+```bash
+uv tool install mind-recursive
+mind-recursive --help
+```
+
+详见 [命令行文档](docs/guide/cli.md)。
+
 ## 配置
 
 ```bash

@@ -653,3 +653,14 @@ class TestTrainingConfigValidation:
         assert not fake.to("/training/runs/ex-1/retry")
         uc.training.retry("ex-1")  # no override: nothing to check
         assert len(fake.to("/training/runs/ex-1/retry")) == 1
+
+
+class TestPackageShow:
+    def test_package_returns_stable(self, fake, uc):
+        fake.route("GET", "/packages", ok(PACKAGES))
+        assert uc.training.package("sft").channel == "stable"
+
+    def test_package_without_stable_raises(self, fake, uc):
+        fake.route("GET", "/packages", ok({"list": []}))
+        with pytest.raises(mind_recursive.NotFoundError):
+            uc.training.package("sft")

@@ -1,6 +1,6 @@
 [project]
 name = "mind-recursive"
-version = "0.1.4"
+version = "0.1.5"
 description = "Python SDK for the Mind Recursive platform: custom training loops, managed training, deployment and inference"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,6 +26,9 @@ dependencies = [
     # so numpy is required to pack tensors, not an optional extra.
     "numpy>=1.24",
 ]
+
+[project.scripts]
+mind-recursive = "mind_recursive.cli:main"
 
 [project.urls]
 Homepage = "https://macaron.im/mindlab"

@@ -88,6 +88,7 @@ uc.training.retry(execution_id, continue_training=False, config=None)  # Executi
 # 算法包与超参字段
 uc.training.packages(kind=None)                     # list[TrainingPackage]
 uc.training.validate_config(config, kind="sft", package_version=None)  # TrainingPackage | None
+uc.training.package(kind)                           # 当前 stable 的 TrainingPackage（含 config_schema）
 
 # 训练记录
 uc.training.list(state=None, updated_since=None, page=None, page_size=None)  # Page[Execution]

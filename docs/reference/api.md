@@ -88,6 +88,7 @@ UserClient(
 | `training.retry(execution_id, *, continue_training=False, config=None, display_name=None, idempotency_key=None, validate=True)` | `Execution` |
 | `training.packages(kind=None)` | `list[TrainingPackage]` |
 | `training.validate_config(config, *, kind="sft", package_version=None)` | `TrainingPackage \| None` |
+| `training.package(kind)` | `TrainingPackage`（无 stable 时 `NotFoundError`） |
 | `training.list(*, state=None, updated_since=None, page=None, page_size=None)` | `Page[Execution]` |
 | `training.get(execution_id)` | `Execution` |
 | `training.wait(execution_id, *, timeout=None, poll_interval=10.0)` | `Execution` |
