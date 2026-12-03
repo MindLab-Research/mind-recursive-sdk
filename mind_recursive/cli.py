@@ -25,6 +25,7 @@ from ._errors import (
     AuthenticationError,
     ConfigurationError,
     MindRecursiveError,
+    NotFoundError,
 )
 from ._version import __version__
 from .platform import TERMINAL_STATES, TrainingConfigError
@@ -233,11 +234,6 @@ def cmd_whoami(args: argparse.Namespace, uc: Any) -> int:
     return EXIT_OK
 
 
-def cmd_capabilities(args: argparse.Namespace, uc: Any) -> int:
-    emit(args, uc.get_platform_capabilities())
-    return EXIT_OK
-
-
 # -- dataset -------------------------------------------------------------------
 def cmd_dataset_upload(args: argparse.Namespace, uc: Any) -> int:
     ds = uc.datasets.upload(
@@ -309,8 +305,8 @@ def cmd_dataset_download(args: argparse.Namespace, uc: Any) -> int:
 def cmd_train_start(args: argparse.Namespace, uc: Any) -> int:
     if not args.dataset:
         raise UsageError("--dataset is required")
-    if not args.base_model and not args.base_version:
-        raise UsageError("--base-model is required (or --base-version to continue from a model version)")
+    if not args.base_model and not args.base_artifact:
+        raise UsageError("--base-model is required (or --base-artifact to continue from a state artifact)")
     config = load_train_config(args.config_file, args.set)
     if args.dry_run:
         package = None if args.no_validate else uc.training.validate_config(
@@ -319,7 +315,7 @@ def cmd_train_start(args: argparse.Namespace, uc: Any) -> int:
         body = {
             "dataset_version": args.dataset,
             "base_model": args.base_model,
-            "base_version_id": args.base_version,
+            "base_artifact_id": args.base_artifact,
             "kind": args.kind,
             "package_version": args.package_version,
             "config": config,
@@ -337,7 +333,7 @@ def cmd_train_start(args: argparse.Namespace, uc: Any) -> int:
         kind=args.kind,
         display_name=args.name,
         package_version=args.package_version,
-        base_version_id=args.base_version,
+        base_artifact_id=args.base_artifact,
         idempotency_key=args.idempotency_key or None,
         validate=not args.no_validate,
     )
@@ -349,7 +345,6 @@ def cmd_train_retry(args: argparse.Namespace, uc: Any) -> int:
     config = load_train_config(args.config_file, args.set) or None
     run = uc.training.retry(
         args.execution_id,
-        continue_training=args.continue_training,
         config=config,
         display_name=args.name,
         idempotency_key=args.idempotency_key or None,
@@ -363,7 +358,7 @@ def cmd_train_list(args: argparse.Namespace, uc: Any) -> int:
     emit_list(
         args,
         uc.training.list(state=args.state, page=args.page, page_size=args.page_size),
-        ["execution_id", "state", "display_name", "dataset_version", "base_model", "version_id"],
+        ["execution_id", "state", "display_name", "dataset_version", "base_model", "base_artifact_id"],
         "No training runs found.",
     )
     return EXIT_OK
@@ -476,7 +471,14 @@ def cmd_package_list(args: argparse.Namespace, uc: Any) -> int:
 
 
 def cmd_package_show(args: argparse.Namespace, uc: Any) -> int:
-    emit(args, uc.training.package(args.kind), lambda p: (
+    package = next(
+        (p for p in uc.training.packages(args.kind)
+         if p.kind == args.kind and p.channel == "stable"),
+        None,
+    )
+    if package is None:
+        raise NotFoundError(f"no stable {args.kind} package", path="/packages")
+    emit(args, package, lambda p: (
         print_kv({**to_jsonable(p), "config_schema": None}),
         print("config_schema:"),
         print(json.dumps(p.config_schema, ensure_ascii=False, indent=2)),
@@ -484,35 +486,43 @@ def cmd_package_show(args: argparse.Namespace, uc: Any) -> int:
     return EXIT_OK
 
 
-# -- model ---------------------------------------------------------------------
-def cmd_model_list(args: argparse.Namespace, uc: Any) -> int:
+# -- artifact ------------------------------------------------------------------
+def cmd_artifact_list(args: argparse.Namespace, uc: Any) -> int:
     emit_list(
         args,
-        uc.models.list(page=args.page, page_size=args.page_size),
-        ["version_id", "train_kind", "base_model", "dataset_version", "execution_id", "parent_id"],
-        "No model versions.",
+        uc.artifacts.list(
+            page=args.page,
+            page_size=args.page_size,
+            kind=args.kind,
+            source=args.source,
+            base_model=args.base_model,
+            training_id=args.training,
+            keyword=args.keyword,
+        ),
+        ["artifact_id", "kind", "name", "base_model", "source", "training_name", "expired"],
+        "No artifacts.",
     )
     return EXIT_OK
 
 
-def cmd_model_show(args: argparse.Namespace, uc: Any) -> int:
-    emit(args, uc.models.get(args.version_id, owner_uid=args.owner_uid))
+def cmd_artifact_show(args: argparse.Namespace, uc: Any) -> int:
+    emit(args, uc.artifacts.get(args.artifact_id))
     return EXIT_OK
 
 
-def cmd_model_lineage(args: argparse.Namespace, uc: Any) -> int:
-    emit_list(
-        args,
-        uc.models.lineage(args.version_id, owner_uid=args.owner_uid),
-        ["version_id", "parent_id", "train_kind", "base_model", "dataset_version"],
-        "No lineage.",
-    )
+def cmd_artifact_filters(args: argparse.Namespace, uc: Any) -> int:
+    emit(args, uc.artifacts.filters())
     return EXIT_OK
 
 
-def cmd_model_delete(args: argparse.Namespace, uc: Any) -> int:
-    uc.models.delete(args.version_id)
-    print(f"deleted {args.version_id}")
+def cmd_artifact_rename(args: argparse.Namespace, uc: Any) -> int:
+    emit(args, uc.artifacts.rename(args.artifact_id, args.name))
+    return EXIT_OK
+
+
+def cmd_artifact_delete(args: argparse.Namespace, uc: Any) -> int:
+    uc.artifacts.delete(args.artifact_id)
+    print(f"deleted {args.artifact_id}")
     return EXIT_OK
 
 
@@ -521,9 +531,8 @@ def cmd_deployment_create(args: argparse.Namespace, uc: Any) -> int:
     emit(
         args,
         uc.deployments.create(
-            version_id=args.version_id,
+            artifact_id=args.artifact_id,
             display_name=args.name,
-            version_owner_uid=args.version_owner_uid,
             source=args.source,
         ),
     )
@@ -534,7 +543,7 @@ def cmd_deployment_list(args: argparse.Namespace, uc: Any) -> int:
     emit_list(
         args,
         uc.deployments.list(state=args.state, page=args.page, page_size=args.page_size),
-        ["deployment_id", "state", "display_name", "version_id", "public_model_id"],
+        ["deployment_id", "state", "display_name", "artifact_id", "public_model_id"],
         "No deployments.",
     )
     return EXIT_OK
@@ -606,7 +615,7 @@ def _global_flags(*, leaf: bool) -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    root = _Parser(prog="mind-recursive", description="Mind Recursive platform CLI: datasets, training, models, deployments.",
+    root = _Parser(prog="mind-recursive", description="Mind Recursive platform CLI: datasets, training, artifacts, deployments.",
                    parents=[_global_flags(leaf=False)])
     root.add_argument("--version", action="version", version=f"mind-recursive {__version__}")
     leaf_flags = _global_flags(leaf=True)
@@ -629,9 +638,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = add(auth, "logout", cmd_logout, "forget the saved key (keeps the server)")
     p.set_defaults(no_client=True)
     add(auth, "whoami", cmd_whoami, "show the identity of the current credential")
-
-    cap = group("capabilities", "platform feature flags")
-    add(cap, "list", cmd_capabilities, "list enabled platform features")
 
     ds = group("dataset", "datasets: upload, inspect, delete")
     p = add(ds, "upload", cmd_dataset_upload, "upload a local JSONL file", "file")
@@ -659,15 +665,14 @@ def build_parser() -> argparse.ArgumentParser:
     tr = group("train", "managed training (SFT)")
     p = add(tr, "start", cmd_train_start, "submit a training run")
     p.add_argument("--dataset")
-    p.add_argument("--base-model")
-    p.add_argument("--base-version", help="continue from a model version id")
+    p.add_argument("--base-model", help="platform base model name from uc.get_server_capabilities()")
+    p.add_argument("--base-artifact", help="continue from a state artifact id")
     p.add_argument("--kind", default="sft")
     p.add_argument("--name")
     p.add_argument("--package-version")
     p.add_argument("--dry-run", action="store_true", help="validate and print the request only")
     _train_opts(p)
     p = add(tr, "retry", cmd_train_retry, "retry a run", "execution_id")
-    p.add_argument("--continue", dest="continue_training", action="store_true")
     p.add_argument("--name")
     _train_opts(p)
     p = add(tr, "list", cmd_train_list, "list runs")
@@ -699,20 +704,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind")
     add(pk, "show", cmd_package_show, "show the stable package of a kind, with config_schema", "kind")
 
-    md = group("model", "model versions produced by managed training")
-    p = add(md, "list", cmd_model_list, "list model versions")
+    ad = group("artifact", "training outputs: checkpoints (state) and sample weights (sampler)")
+    p = add(ad, "list", cmd_artifact_list, "list artifacts")
+    p.add_argument("--kind", choices=["state", "sampler"], help="state = checkpoint, sampler = sample weights")
+    p.add_argument("--source", choices=["managed", "custom"])
+    p.add_argument("--base-model")
+    p.add_argument("--training", help="execution_id or service_session_id that produced it")
+    p.add_argument("--keyword")
     _paging(p)
-    p = add(md, "show", cmd_model_show, "show one version", "version_id")
-    p.add_argument("--owner-uid")
-    p = add(md, "lineage", cmd_model_lineage, "parent chain of a version", "version_id")
-    p.add_argument("--owner-uid")
-    add(md, "delete", cmd_model_delete, "delete a version", "version_id")
+    p = add(ad, "show", cmd_artifact_show, "show one artifact", "artifact_id")
+    p = add(ad, "filters", cmd_artifact_filters, "list server-computed filter values")
+    p = add(ad, "rename", cmd_artifact_rename, "rename an artifact", "artifact_id", "name")
+    add(ad, "delete", cmd_artifact_delete, "delete an artifact", "artifact_id")
 
-    dp = group("deployment", "deployments of model versions")
-    p = add(dp, "create", cmd_deployment_create, "deploy a model version")
-    p.add_argument("--version-id", required=True)
+    dp = group("deployment", "deployments of sampler artifacts")
+    p = add(dp, "create", cmd_deployment_create, "deploy a sampler artifact")
+    p.add_argument("--artifact-id", required=True)
     p.add_argument("--name")
-    p.add_argument("--version-owner-uid")
     p.add_argument("--source")
     p = add(dp, "list", cmd_deployment_list, "list deployments")
     p.add_argument("--state")

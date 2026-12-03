@@ -1,4 +1,4 @@
-"""Platform resources: datasets, managed training, executions, model versions.
+"""Platform resources: datasets, managed training, executions, artifacts.
 
 Everything here hangs off :class:`~mind_recursive.user.UserClient` (``uc.datasets``,
 ``uc.training``, ...) because none of it needs a training session. The calls go
@@ -53,7 +53,6 @@ from ._transport import JSON_CONTENT_TYPE, Transport
 
 __all__ = [
     "Account",
-    "PlatformCapabilities",
     "Page",
     "Dataset",
     "DatasetFinding",
@@ -69,12 +68,15 @@ __all__ = [
     "ExecutionArtifact",
     "ExecutionResult",
     "ExecutionEvent",
-    "ModelVersion",
+    "Artifact",
+    "ArtifactFilterOption",
+    "ArtifactTrainingOption",
+    "ArtifactFilters",
     "Deployment",
     "DeploymentError",
     "Datasets",
     "Training",
-    "Models",
+    "Artifacts",
     "Deployments",
     "Chat",
     "ChatCompletions",
@@ -95,6 +97,11 @@ _CODE_PERMISSION_DENIED = 100015
 _CODE_DATASET_NOT_FOUND = 140056
 _CODE_DATASET_REFERENCED = 140058
 _CODE_TRAINING_CONFIG_INVALID = 120053
+_CODE_ARTIFACT_NOT_FOUND = 140250
+_CODE_ARTIFACT_QUERY_INVALID = 140253
+_CODE_ARTIFACT_REFERENCED = 140254
+_CODE_ARTIFACT_NAME_INVALID = 140255
+_CODE_ARTIFACT_EXPIRED = 140258
 
 
 # -- wire helpers -------------------------------------------------------------
@@ -128,6 +135,12 @@ def _business_error(code: int, message: str, path: str, status: int) -> APIError
         return NotFoundError(text, **kwargs)
     if code == _CODE_DATASET_REFERENCED:
         return ConflictError(text, **kwargs)
+    if code == _CODE_ARTIFACT_NOT_FOUND:
+        return NotFoundError(text, **kwargs)
+    if code == _CODE_ARTIFACT_REFERENCED:
+        return ConflictError(text, **kwargs)
+    if code in (_CODE_ARTIFACT_QUERY_INVALID, _CODE_ARTIFACT_NAME_INVALID, _CODE_ARTIFACT_EXPIRED):
+        return BadRequestError(text, **kwargs)
     if code == _CODE_TRAINING_CONFIG_INVALID:
         return TrainingConfigError(text, **kwargs)
     return APIError(text, **kwargs)
@@ -150,14 +163,15 @@ class Page(Generic[T]):
 
 @dataclass
 class Account:
-    """``GET /me``: who the key belongs to, as the server sees it."""
+    """``GET /me``: credential identity, not training admission.
+
+    The server retired the ``admission_*`` fields. Whether a particular run
+    is accepted is determined when it is submitted or retried.
+    """
 
     user_id: str | None = None
     role: str | None = None
     channel: str | None = None
-    admission_create: bool = False
-    admission_retry: bool = False
-    admission_continue: bool = False
 
     @classmethod
     def from_wire(cls, d: Mapping[str, Any]) -> Account:
@@ -165,32 +179,6 @@ class Account:
             user_id=_str(d.get("user_id")),
             role=_str(d.get("role")),
             channel=_str(d.get("channel")),
-            admission_create=bool(d.get("admission_create")),
-            admission_retry=bool(d.get("admission_retry")),
-            admission_continue=bool(d.get("admission_continue")),
-        )
-
-
-@dataclass
-class PlatformCapabilities:
-    """``GET /capabilities``: which platform features this deployment enables."""
-
-    training: bool = False
-    retry: bool = False
-    deployment: bool = False
-    organization_sharing: bool = False
-    evaluate: bool = False
-    contract_version: str | None = None
-
-    @classmethod
-    def from_wire(cls, d: Mapping[str, Any]) -> PlatformCapabilities:
-        return cls(
-            training=bool(d.get("training")),
-            retry=bool(d.get("retry")),
-            deployment=bool(d.get("deployment")),
-            organization_sharing=bool(d.get("organization_sharing")),
-            evaluate=bool(d.get("evaluate")),
-            contract_version=_str(d.get("contract_version")),
         )
 
 
@@ -486,8 +474,10 @@ class ExecutionProgress:
 class Execution:
     """One managed job (training run). ``state`` is the scheduler's truth.
 
-    ``version_id`` is set once a training run has registered its output model
-    version; pass it to ``uc.models.get`` or ``uc.deployments.create``.
+    ``base_artifact_id`` is set when the run was started from a saved
+    ``state`` artifact; pass that artifact id to ``uc.artifacts.get`` or keep
+    using it to start another run. A run started from a platform base model
+    leaves it empty and names the base in ``base_model``.
     """
 
     execution_id: str
@@ -506,11 +496,9 @@ class Execution:
     dataset_version: str | None = None
     base_model: str | None = None
     retry_of: str | None = None
-    output_registration: str | None = None
     train_kind: str | None = None
     package_version: str | None = None
-    version_id: str | None = None
-    base_version_id: str | None = None
+    base_artifact_id: str | None = None
     admission_status: str | None = None
     #: The full server record, for fields not named above (``history`` etc.).
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -538,11 +526,9 @@ class Execution:
             dataset_version=_str(d.get("dataset_version")),
             base_model=_str(d.get("base_model")),
             retry_of=_str(d.get("retry_of")),
-            output_registration=_str(d.get("output_registration")),
             train_kind=_str(d.get("frozen_train_kind")),
             package_version=_str(d.get("frozen_package_version")),
-            version_id=_str(d.get("version_id")),
-            base_version_id=_str(d.get("base_version_id")),
+            base_artifact_id=_str(d.get("base_artifact_id")),
             admission_status=_str(d.get("admission_status")),
             raw=dict(d),
         )
@@ -693,40 +679,145 @@ class ExecutionEvent:
 
 
 @dataclass
-class ModelVersion:
-    """A registered model version (the output of a managed training run)."""
+class Artifact:
+    """A training output: the saved weights and everything that explains them.
 
-    version_id: str
+    ``kind`` is the only thing that decides what the artifact is for:
+
+    * ``"state"`` -- a checkpoint (the Web console calls it *State Path*).
+      It can be the starting point of another training run.
+    * ``"sampler"`` -- sample weights (the Web console calls it *Sample
+      Weight*). It can be deployed and called through ``uc.chat``.
+
+    Those two kinds are what users mean by "my model"; the SDK names the
+    resource ``artifacts`` because an entry carries provenance (which training
+    produced it, its base model, URI, expiry) as well as the weight identity.
+
+    ``source`` says who produced it: ``"managed"`` for a managed training run
+    (``execution_id`` is set) or ``"custom"`` for a SDK training session
+    (``service_session_id`` is set). An expired artifact is kept in lists but
+    can neither be deployed nor used as a base.
+    """
+
+    artifact_id: str
     owner_uid: str | None = None
-    execution_id: str | None = None
-    train_kind: str | None = None
-    dataset_version: str | None = None
-    train_data_rows: int | None = None
-    package_version: str | None = None
-    parent_id: str | None = None
+    kind: str | None = None
+    source: str | None = None
+    uri: str | None = None
+    name: str | None = None
     base_model: str | None = None
-    base_model_revision: str | None = None
-    #: Training upstream frozen on the version: ``mint`` or ``tinker``.
+    #: Training upstream: ``mint`` or ``tinker``.
     upstream: str | None = None
+    execution_id: str | None = None
+    service_session_id: str | None = None
+    training_model_id: str | None = None
+    training_name: str | None = None
     created_at: int | None = None
+    #: Milliseconds; 0 means it never expires.
+    expires_at: int | None = None
+    expired: bool = False
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    @property
+    def is_checkpoint(self) -> bool:
+        """True for ``kind == "state"``: usable as a training base."""
+        return self.kind == "state"
+
+    @property
+    def is_sampler(self) -> bool:
+        """True for ``kind == "sampler"``: sample weights, deployable."""
+        return self.kind == "sampler"
+
+    @property
+    def can_train(self) -> bool:
+        """Whether it can start a new training run (state + base model + not expired)."""
+        return self.is_checkpoint and bool(self.base_model) and not self.expired
+
+    @property
+    def deployable(self) -> bool:
+        """Whether it can be deployed (sampler + base model + not expired)."""
+        return self.is_sampler and bool(self.base_model) and not self.expired
+
     @classmethod
-    def from_wire(cls, d: Mapping[str, Any]) -> ModelVersion:
+    def from_wire(cls, d: Mapping[str, Any]) -> Artifact:
         return cls(
-            version_id=d.get("version_id") or "",
+            artifact_id=d.get("artifact_id") or "",
             owner_uid=_str(d.get("owner_uid")),
-            execution_id=_str(d.get("execution_id")),
-            train_kind=_str(d.get("train_kind")),
-            dataset_version=_str(d.get("dataset_version")),
-            train_data_rows=_int(d.get("train_data_rows")),
-            package_version=_str(d.get("package_version")),
-            parent_id=_str(d.get("parent_id")),
+            kind=_str(d.get("kind")),
+            source=_str(d.get("source")),
+            uri=_str(d.get("uri")),
+            name=_str(d.get("name")),
             base_model=_str(d.get("base_model")),
-            base_model_revision=_str(d.get("base_model_revision")),
             upstream=_str(d.get("upstream")),
+            execution_id=_str(d.get("execution_id")),
+            service_session_id=_str(d.get("service_session_id")),
+            training_model_id=_str(d.get("training_model_id")),
+            training_name=_str(d.get("training_name")),
             created_at=_int(d.get("created_at")),
+            expires_at=_int(d.get("expires_at")),
+            expired=bool(d.get("expired")),
             raw=dict(d),
+        )
+
+
+@dataclass
+class ArtifactFilterOption:
+    """One value of a server-side artifact filter, with how many artifacts use it."""
+
+    value: str = ""
+    count: int = 0
+
+    @classmethod
+    def from_wire(cls, d: Mapping[str, Any]) -> ArtifactFilterOption:
+        return cls(value=str(d.get("value") or ""), count=int(d.get("count") or 0))
+
+
+@dataclass
+class ArtifactTrainingOption:
+    """One training listed by the artifact filters, with its artifact count."""
+
+    training_id: str = ""
+    source: str | None = None
+    name: str | None = None
+    count: int = 0
+
+    @classmethod
+    def from_wire(cls, d: Mapping[str, Any]) -> ArtifactTrainingOption:
+        return cls(
+            training_id=str(d.get("training_id") or ""),
+            source=_str(d.get("source")),
+            name=_str(d.get("name")),
+            count=int(d.get("count") or 0),
+        )
+
+
+@dataclass
+class ArtifactFilters:
+    """The values the artifact list can be filtered by, computed by the server."""
+
+    kind_list: list[ArtifactFilterOption] = field(default_factory=list)
+    source_list: list[ArtifactFilterOption] = field(default_factory=list)
+    base_model_list: list[ArtifactFilterOption] = field(default_factory=list)
+    training_list: list[ArtifactTrainingOption] = field(default_factory=list)
+
+    @classmethod
+    def from_wire(cls, d: Mapping[str, Any]) -> ArtifactFilters:
+        def options(key: str) -> list[ArtifactFilterOption]:
+            return [
+                ArtifactFilterOption.from_wire(x)
+                for x in d.get(key) or []
+                if isinstance(x, dict)
+            ]
+
+        return cls(
+            kind_list=options("kind_list"),
+            source_list=options("source_list"),
+            base_model_list=options("base_model_list"),
+            training_list=[
+                ArtifactTrainingOption.from_wire(x)
+                for x in d.get("training_list") or []
+                if isinstance(x, dict)
+            ],
         )
 
 
@@ -1163,7 +1254,9 @@ class Training:
         )
         # unsure of a key name? uc.training.packages("sft")[0].fields
         run = uc.training.wait(run.execution_id)
-        print(run.state, run.version_id)
+        print(run.state)
+        for artifact in uc.artifacts.list(training_id=run.execution_id):
+            print(artifact.artifact_id, artifact.kind)
 
         for r in uc.training.list(state="running"):
             print(r.execution_id, r.progress)
@@ -1183,16 +1276,6 @@ class Training:
         path = "/packages"
         d = _obj(self._api.call("GET", path, params={"kind": kind}), path)
         return [TrainingPackage.from_wire(p) for p in d.get("list") or [] if isinstance(p, dict)]
-
-    def package(self, kind: str) -> TrainingPackage:
-        """The current stable package for ``kind`` (hyperparameter schema included).
-
-        Raises :class:`NotFoundError` when the kind has no stable package.
-        """
-        for package in self.packages(kind):
-            if package.kind == kind and package.channel == "stable":
-                return package
-        raise NotFoundError(f"no stable {kind} package", path="/packages")
 
     def validate_config(
         self,
@@ -1246,9 +1329,8 @@ class Training:
         kind: str = "sft",
         display_name: str | None = None,
         package_version: str | None = None,
-        base_version_id: str | None = None,
+        base_artifact_id: str | None = None,
         dataset_owner_uid: str | None = None,
-        base_version_owner_uid: str | None = None,
         idempotency_key: str | None = None,
         validate: bool = True,
     ) -> Execution:
@@ -1256,15 +1338,17 @@ class Training:
 
         Args:
             dataset_version: the dataset to train on.
-            base_model: base model name; omit when continuing ``base_version_id``.
+            base_model: base model name from
+                ``uc.get_server_capabilities()``; omit when continuing from
+                ``base_artifact_id`` (the server takes the artifact's model).
             config: hyperparameters. Key names come from the algorithm package
                 (``uc.training.packages(kind)[0].fields``), e.g. ``rank`` and
                 ``lr_schedule``, not ``lora_rank`` / ``lr_scheduler_type``.
             kind: training kind, ``sft`` or ``grpo``.
             display_name: shown in run lists.
             package_version: pin an algorithm package; default is the newest stable.
-            base_version_id: continue training from this model version.
-            dataset_owner_uid / base_version_owner_uid: use resources shared with you.
+            base_artifact_id: continue from a ``kind="state"`` artifact.
+            dataset_owner_uid: use a dataset shared with you.
             idempotency_key: resubmitting with the same key returns the same run.
                 Generated per call when omitted, and reused on network retries.
             validate: check ``config`` against the package schema first (one
@@ -1282,10 +1366,9 @@ class Training:
             "config": dict(config) if config is not None else None,
             "display_name": display_name,
             "train_kind": kind,
-            "base_version_id": base_version_id,
+            "base_artifact_id": base_artifact_id,
             "package_version": package_version,
             "dataset_owner_uid": dataset_owner_uid,
-            "base_version_owner_uid": base_version_owner_uid,
         }
         path = "/training/runs"
         d = self._api.call(
@@ -1300,18 +1383,16 @@ class Training:
         self,
         execution_id: str,
         *,
-        continue_training: bool = False,
         config: Mapping[str, Any] | None = None,
         display_name: str | None = None,
         idempotency_key: str | None = None,
         validate: bool = True,
     ) -> Execution:
-        """Retry a finished run, as a new execution.
+        """Retry a finished run with the same frozen input, as a new execution.
 
-        ``continue_training=True`` resumes from the run's last checkpoint
-        instead of starting over (the package must be resumable). A ``config``
-        replaces the original one and is checked against the original run's
-        package when ``validate`` is true (raises :class:`TrainingConfigError`).
+        A ``config`` replaces the original one and is checked against the
+        original run's package when ``validate`` is true (raises
+        :class:`TrainingConfigError`).
         """
         if validate and config is not None:
             try:
@@ -1322,8 +1403,6 @@ class Training:
                 if original.package_version:
                     self._precheck(config, original.train_kind or "sft", original.package_version)
         body: dict[str, Any] = {}
-        if continue_training:
-            body["continue_training"] = True
         if config is not None:
             body["config"] = dict(config)
         if display_name:
@@ -1501,37 +1580,92 @@ class Training:
         )
 
 
-class Models:
-    """``uc.models``: your models, i.e. the model versions managed training produced.
+class Artifacts:
+    """``uc.artifacts``: what training produced, and what can be reused.
 
-    Each successful run registers one, identified by ``version_id``: which
-    dataset, base model and run (``execution_id``) made it, and which version
-    it was continued from (``parent_id``). It is what ``uc.deployments.create``
-    deploys and what ``uc.training.submit(base_version_id=...)`` continues.
+    Training does not register a separate model version. Every saved
+    checkpoint or sample-weight export is an :class:`Artifact`, and the two
+    kinds are the user-facing models:
+
+    * ``kind="state"`` -- a checkpoint; start a new run with
+      ``uc.training.submit(base_artifact_id=...)``.
+    * ``kind="sampler"`` -- sample weights; deploy with
+      ``uc.deployments.create(artifact_id=...)``.
+
+    Example::
+
+        for a in uc.artifacts.list(kind="sampler"):
+            print(a.artifact_id, a.name, a.base_model, a.deployable)
+
+        dep = uc.deployments.create(artifact_id=a.artifact_id)
+        checkpoint = next(a for a in uc.artifacts.list(kind="state") if a.can_train)
+        run = uc.training.submit(
+            dataset_version=ds.dataset_version, base_artifact_id=checkpoint.artifact_id,
+        )
     """
 
     def __init__(self, api: _Platform) -> None:
         self._api = api
 
-    def list(self, *, page: int | None = None, page_size: int | None = None) -> Page[ModelVersion]:
-        path = "/versions"
-        d = _obj(self._api.call("GET", path, params={"page": page, "page_size": page_size}), path)
-        return Page([ModelVersion.from_wire(v) for v in d.get("list") or []], _int(d.get("total")))
+    def list(
+        self,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+        kind: str | None = None,
+        source: str | None = None,
+        base_model: str | None = None,
+        training_id: str | None = None,
+        keyword: str | None = None,
+    ) -> Page[Artifact]:
+        """Your artifacts, newest first.
 
-    def get(self, version_id: str, *, owner_uid: str | None = None) -> ModelVersion:
-        path = f"/versions/{_seg(version_id)}"
-        return ModelVersion.from_wire(
-            _obj(self._api.call("GET", path, params={"owner_uid": owner_uid}), path)
+        Args:
+            kind: ``"state"`` (checkpoints) or ``"sampler"`` (sample weights).
+            source: ``"managed"`` (managed training) or ``"custom"`` (SDK
+                training session).
+            base_model: exact base-model name.
+            training_id: the managed ``execution_id`` or the custom
+                ``service_session_id`` that produced it.
+            keyword: case-insensitive substring; at most 100 characters.
+        """
+        path = "/artifacts"
+        params = {
+            "page": page,
+            "page_size": page_size,
+            "kind": kind,
+            "source": source,
+            "base_model": base_model,
+            "training_id": training_id,
+            "keyword": keyword,
+        }
+        d = _obj(self._api.call("GET", path, params=params), path)
+        return Page([Artifact.from_wire(v) for v in d.get("list") or []], _int(d.get("total")))
+
+    def get(self, artifact_id: str) -> Artifact:
+        """One artifact by id."""
+        path = f"/artifacts/{_seg(artifact_id)}"
+        return Artifact.from_wire(_obj(self._api.call("GET", path), path))
+
+    def filters(self) -> ArtifactFilters:
+        """The server-computed values the list can be filtered by."""
+        path = "/artifacts/filters"
+        return ArtifactFilters.from_wire(_obj(self._api.call("GET", path), path))
+
+    def rename(self, artifact_id: str, name: str) -> Artifact:
+        """Set the display name (1-60 visible characters, trimmed)."""
+        path = f"/artifacts/{_seg(artifact_id)}/rename"
+        return Artifact.from_wire(
+            _obj(self._api.call("POST", path, json_body={"name": name}), path)
         )
 
-    def lineage(self, version_id: str, *, owner_uid: str | None = None) -> list[ModelVersion]:
-        """The parent chain of a version, as the server orders it."""
-        path = f"/versions/{_seg(version_id)}/lineage"
-        d = _obj(self._api.call("GET", path, params={"owner_uid": owner_uid}), path)
-        return [ModelVersion.from_wire(v) for v in d.get("chain") or []]
+    def delete(self, artifact_id: str) -> None:
+        """Soft-delete an artifact.
 
-    def delete(self, version_id: str) -> None:
-        self._api.call("DELETE", f"/versions/{_seg(version_id)}")
+        Still referenced by a live deployment, or by a running training run
+        that started from it, is rejected as :class:`ConflictError`.
+        """
+        self._api.call("DELETE", f"/artifacts/{_seg(artifact_id)}")
 
 
 # -- deployments --------------------------------------------------------------
@@ -1541,7 +1675,7 @@ DEPLOYMENT_SETTLED_STATES = frozenset({"ready", "stopped", "unknown"})
 
 @dataclass
 class Deployment:
-    """One dedicated deployment of a model version.
+    """One dedicated deployment of a ``sampler`` artifact.
 
     ``state`` is ``pending`` / ``ready`` / ``stopped`` / ``unknown``. A
     deployment is only callable once ``state == "ready"``; then
@@ -1551,8 +1685,8 @@ class Deployment:
 
     deployment_id: str
     owner_uid: str | None = None
-    version_id: str | None = None
-    version_owner_uid: str | None = None
+    artifact_id: str | None = None
+    artifact_name: str | None = None
     display_name: str | None = None
     public_model_id: str | None = None
     base_model: str | None = None
@@ -1581,8 +1715,8 @@ class Deployment:
         return cls(
             deployment_id=d.get("deployment_id") or "",
             owner_uid=_str(d.get("owner_uid")),
-            version_id=_str(d.get("version_id")),
-            version_owner_uid=_str(d.get("version_owner_uid")),
+            artifact_id=_str(d.get("artifact_id")),
+            artifact_name=_str(d.get("artifact_name")),
             display_name=_str(d.get("display_name")),
             public_model_id=_str(d.get("public_model_id")),
             base_model=_str(d.get("base_model")),
@@ -1613,11 +1747,12 @@ class DeploymentError(MindRecursiveError):
 
 
 class Deployments:
-    """``uc.deployments``: deploy model versions for inference.
+    """``uc.deployments``: deploy ``sampler`` artifacts for inference.
 
     Example::
 
-        dep = uc.deployments.create(version_id=run.version_id, display_name="sft-v1")
+        artifact = next(a for a in uc.artifacts.list(kind="sampler") if a.deployable)
+        dep = uc.deployments.create(artifact_id=artifact.artifact_id, display_name="sft-v1")
         dep = uc.deployments.wait(dep.deployment_id)          # until ready
         reply = uc.chat.completions.create(
             model=dep.public_model_id, messages=[{"role": "user", "content": "hi"}]
@@ -1631,26 +1766,25 @@ class Deployments:
     def create(
         self,
         *,
-        version_id: str,
+        artifact_id: str,
         display_name: str | None = None,
-        version_owner_uid: str | None = None,
         source: str | None = None,
     ) -> Deployment:
-        """Deploy a model version. Returns at once, usually ``pending``.
+        """Deploy a ``sampler`` artifact. Returns at once, usually ``pending``.
 
         Args:
-            version_id: a model version you own or that is shared with you.
+            artifact_id: a ``kind="sampler"`` artifact you own or that is
+                shared with you. ``state`` artifacts cannot be deployed.
             display_name: shown in lists.
-            version_owner_uid: the version's owner, for a shared version.
-            source: ``"lora"`` (default) or ``"tinker"``.
+            source: ``"lora"`` or ``"tinker"``; empty infers it from the
+                artifact's training upstream.
 
         Sent once, never retried: a lost response could otherwise start two
         deployments. Check :meth:`list` before calling again.
         """
         body = {
-            "version_id": version_id,
+            "artifact_id": artifact_id,
             "display_name": display_name or "",
-            "version_owner_uid": version_owner_uid,
             "source": source,
         }
         path = "/deployments"
@@ -1835,7 +1969,10 @@ class ChatCompletions:
         """``POST {origin}/v1/chat/completions``, called like OpenAI's.
 
         Args:
-            model: the deployment's :attr:`Deployment.public_model_id`.
+            model: a deployment's :attr:`Deployment.public_model_id`, or the
+                callable id the relay advertises for a platform base model
+                (``GET /v1/models``). Training and sampling name base models
+                with the catalog from ``uc.get_server_capabilities()``.
             messages: OpenAI chat messages.
             stream: return an iterator of chunks instead of one response.
             timeout: seconds for the whole request.

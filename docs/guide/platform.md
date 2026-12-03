@@ -5,13 +5,12 @@
 
 | 命名空间 | 做什么 |
 |---|---|
-| `uc.whoami()` | 当前 key 的用户、角色和训练准入 |
-| `uc.get_platform_capabilities()` | 平台开了哪些功能 |
+| `uc.whoami()` | 当前 key 的用户、角色和渠道 |
 | `uc.datasets` | 上传、列表、详情、行、校验报告、下载、改备注、删除 |
 | `uc.training` | 提交、重试托管训练；训练记录、状态、等待、取消、进度、指标、结果、事件 |
-| `uc.models` | 托管训练产出的模型和续训链 |
-| `uc.deployments` | 部署模型版本、等待就绪、停止、重启、删除 |
-| `uc.chat.completions` | 调用已就绪的部署（OpenAI 格式） |
+| `uc.artifacts` | 训练产物：checkpoint（state）与 sample weights（sampler），以及筛选、改名、删除 |
+| `uc.deployments` | 部署 sampler 产物、等待就绪、停止、重启、删除 |
+| `uc.chat.completions` | 调用已就绪的部署或平台基座（OpenAI 格式，使用推理入口的模型 ID） |
 
 评测和组织共享不在 SDK 里，继续用 CLI 或 Web。
 
@@ -30,10 +29,12 @@ with mr.UserClient() as uc:
         display_name="sft-v1",
     )
     run = uc.training.wait(run.execution_id, poll_interval=30)
-    print(run.state, run.result_reason, run.version_id)
+    print(run.state, run.result_reason, run.base_artifact_id)
 
     if run.state == "succeeded":
-        dep = uc.deployments.create(version_id=run.version_id, display_name="sft-v1")
+        artifacts = uc.artifacts.list(training_id=run.execution_id).items
+        sampler = next(a for a in artifacts if a.deployable)
+        dep = uc.deployments.create(artifact_id=sampler.artifact_id, display_name="sft-v1")
         dep = uc.deployments.wait(dep.deployment_id)          # 等到 ready
         resp = uc.chat.completions.create(
             model=dep.public_model_id,
@@ -82,13 +83,12 @@ uc.datasets.delete(version)
 # 提交与重试
 uc.training.submit(dataset_version=..., base_model=..., config={...},
                    kind="sft", display_name=None, package_version=None,
-                   base_version_id=None, idempotency_key=None)       # Execution
-uc.training.retry(execution_id, continue_training=False, config=None)  # Execution
+                   base_artifact_id=None, idempotency_key=None)      # Execution
+uc.training.retry(execution_id, config=None)                        # Execution
 
 # 算法包与超参字段
 uc.training.packages(kind=None)                     # list[TrainingPackage]
 uc.training.validate_config(config, kind="sft", package_version=None)  # TrainingPackage | None
-uc.training.package(kind)                           # 当前 stable 的 TrainingPackage（含 config_schema）
 
 # 训练记录
 uc.training.list(state=None, updated_since=None, page=None, page_size=None)  # Page[Execution]
@@ -131,11 +131,15 @@ except mr.TrainingConfigError as err:
 服务端拒绝（code 120053）也抛 `TrainingConfigError`，信息里同样带出错字段和可用字段。
 `validate=False` 跳过本地检查；查询算法包失败时也会跳过，交给服务端检查。
 
-`config` 的字段由算法包定义，服务端按包的 schema 校验，SDK 不在本地校验。不传
-`package_version` 时用该训练类型最新的 stable 包。
+服务端仍按算法包的 schema 做最终校验。不传 `package_version` 时用该训练类型最新的
+stable 包。
 
-`base_version_id` 表示从已有模型（`uc.models` 里的 `version_id`）续训，这时可以不传
-`base_model`。
+`base_model` 用 `uc.get_server_capabilities()` 返回的 `model_name`（如
+`Qwen/Qwen3.8-27B`）。这份目录就是平台可训练、可采样的基座清单，训练和 sampling 都以它
+为准。
+
+`base_artifact_id` 表示从已有 `state` 产物续训，这时可以不传 `base_model`（服务端取产物
+记录的基座）。
 
 `submit` 每次调用生成一个 `Idempotency-Key`，网络错误或 5xx 时用同一个 key 重试，不会
 重复提交。用同一个 key 再调一次，也只会拿回同一个 run。
@@ -143,7 +147,8 @@ except mr.TrainingConfigError as err:
 `list` 只返回训练记录（server 上 `kind=training` 的 execution），评测记录不在这里。
 
 `Execution.state` 是调度器的状态：`pending` / `running` / `succeeded` / `failed` /
-`cancelled`，`terminal` 属性判断是否已结束。训练成功、产出模型后，`version_id` 会有值。
+`cancelled`，`terminal` 属性判断是否已结束。以 `state` 产物起训时，`base_artifact_id` 会
+有值；从平台基座起训时为空，基座名在 `base_model`。
 
 `wait` 在 `failed` 或 `cancelled` 时不抛异常，只返回最终的 execution，由你检查 `state`；
 超过 `timeout` 才抛 `FutureTimeoutError`。
@@ -159,26 +164,43 @@ except mr.TrainingConfigError as err:
 
 `progress()` 是结构化的进度行，不是训练进程的原始 stdout/stderr。
 
-## 模型
+## 训练产物（artifacts）
 
-每次托管训练成功，服务端会登记一个模型（`version_id`）：记录它用哪个数据集、哪个基座、
-哪次训练（`execution_id`）训出来，以及从哪个模型续训而来（`parent_id`）。部署时传的就是
-这个 `version_id`，续训时 `base_version_id` 也填它。
+训练不会单独登记「模型版本」。每次保存 checkpoint 或导出 sample weights，服务端都登记
+一个**产物**。产物的 `kind` 决定它能做什么：
+
+| `kind` | Web 上的叫法 | 上报时的 type | 能做什么 |
+|---|---|---|---|
+| `state` | State Path | `checkpoint` | 作为下一次训练的基座（`base_artifact_id`） |
+| `sampler` | Sample Weight | `sampler_weights` | 部署（`uc.deployments.create(artifact_id=...)`） |
+
+这两种 kind 就是用户说的「模型」。SDK 把资源叫 `uc.artifacts`，因为一条产物还带来源、
+基座、URI、过期时间这些信息，覆盖了「模型」之外的使用条件。
 
 ```python
-uc.models.list(page=None, page_size=None)     # Page[ModelVersion]
-uc.models.get(version_id, owner_uid=None)     # ModelVersion
-uc.models.lineage(version_id)                 # list[ModelVersion]，续训链：v3 ← v2 ← v1
-uc.models.delete(version_id)
+uc.artifacts.list(page=None, page_size=None, kind=None, source=None,
+                  base_model=None, training_id=None, keyword=None)  # Page[Artifact]
+uc.artifacts.get(artifact_id)                                       # Artifact
+uc.artifacts.filters()                                              # ArtifactFilters
+uc.artifacts.rename(artifact_id, "name")                            # Artifact
+uc.artifacts.delete(artifact_id)
 ```
 
-服务端接口叫它 version（`/versions`），SDK 里统一叫 models。
+`Artifact` 的关键字段：
+
+- `kind` / `source`：`state` / `sampler`，`managed`（托管训练）/ `custom`（SDK 训练 session）；
+- `base_model` / `upstream`：产出它的训练用的基座和训练上游；
+- `execution_id` 或 `service_session_id`：哪次训练产出的；
+- `name` / `training_name`：产物名和训练任务名；
+- `expires_at` / `expired`：过期后不能部署、不能作为基座；
+- `is_checkpoint` / `is_sampler` / `can_train` / `deployable`：按上面规则算好的便捷属性。
+
+`delete` 是软删除；仍被未删除的部署、或以它为基础模型且未结束的训练引用时会被拒绝。
 
 ## 部署
 
 ```python
-uc.deployments.create(version_id=..., display_name=None,
-                      version_owner_uid=None, source=None)   # Deployment
+uc.deployments.create(artifact_id=..., display_name=None, source=None)  # Deployment
 uc.deployments.wait(deployment_id, until="ready", timeout=1800, poll_interval=10)
 uc.deployments.list(state=None, page=None, page_size=None)   # Page[Deployment]
 uc.deployments.get(deployment_id)                            # Deployment
@@ -187,10 +209,9 @@ uc.deployments.start(deployment_id)                          # 重新启动已�
 uc.deployments.delete(deployment_id)
 ```
 
-`create` 立即返回，状态一般是 `pending`。`state` 有四种：`pending` / `ready` / `stopped` /
-`unknown`；`desired_state` 是你要求的状态（`active` / `stopped`）。服务端要看到模型已加载、
-健康、路由已注册才算 `ready`，要看到资源已释放、路由已注销才算 `stopped`；超时证明不了
-任何一边时就是 `unknown`。
+`create` 只能传 `kind="sampler"` 的产物；`state` 产物会报错。其余行为和以前一样：
+立即返回，状态一般是 `pending`。`state` 有四种：`pending` / `ready` / `stopped` /
+`unknown`；`desired_state` 是你要求的状态（`active` / `stopped`）。
 
 `wait(until="ready")` 遇到 `unknown`，或者部署已经被改成要停止，会抛 `DeploymentError`
 （`err.deployment` 是最后一次读到的记录）；超时抛 `FutureTimeoutError`。刚调完 `start` 时
@@ -219,6 +240,14 @@ SDK 自己的参数，不进请求体，默认 600 秒。
 
 请求发到公网推理入口 `{origin}/v1/chat/completions`，不走上面的平台入口。`model` 填部署的 `public_model_id`，
 部署 `ready` 之后才有；key 就是同一个 `sk-` key。
+
+如果是平台基座（不是部署），训练和 sampling 的 `base_model` 用
+`uc.get_server_capabilities()` 返回的 `model_name`。chat 调平台基座时，relay 目前用
+`GET /v1/models` 返回的可调用 id；两者同名是目标契约，relay 侧收敛前以 `/v1/models`
+的 id 为准。
+
+SDK 原样发送 `model`，不会将能力列表里的 `model_name` 自动转换为推理入口的 ID。
+因此不能直接假定 `get_server_capabilities()` 返回的名称可用于 chat。
 
 返回值是上游 JSON 原样解码的结果，可以像官方 SDK 一样用点号访问，也可以当 dict 用：
 `resp.choices[0].message.content` 和 `resp["choices"][0]["message"]["content"]` 等价。

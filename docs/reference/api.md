@@ -63,8 +63,7 @@ UserClient(
 |---|---|---|
 | `health_check()` | `bool` | training 面健康检查；不抛异常 |
 | `get_server_capabilities()` | `ServerCapabilities` | 当前提供的模型 |
-| `whoami()` | `Account` | 当前 key 的用户与训练准入 |
-| `get_platform_capabilities()` | `PlatformCapabilities` | 平台开了哪些功能 |
+| `whoami()` | `Account` | 当前 key 的用户、角色与渠道 |
 | `close()` | `None` | 关闭连接 |
 
 属性：`config`、`transport`。支持 `with`。
@@ -84,11 +83,10 @@ UserClient(
 | `datasets.download(dataset_version, destination, *, timeout=600.0)` | `str` |
 | `datasets.update_note(dataset_version, note)` | `Dataset` |
 | `datasets.delete(dataset_version)` | `None` |
-| `training.submit(*, dataset_version=None, base_model=None, config=None, kind="sft", display_name=None, package_version=None, base_version_id=None, dataset_owner_uid=None, base_version_owner_uid=None, idempotency_key=None, validate=True)` | `Execution` |
-| `training.retry(execution_id, *, continue_training=False, config=None, display_name=None, idempotency_key=None, validate=True)` | `Execution` |
+| `training.submit(*, dataset_version=None, base_model=None, config=None, kind="sft", display_name=None, package_version=None, base_artifact_id=None, dataset_owner_uid=None, idempotency_key=None, validate=True)` | `Execution` |
+| `training.retry(execution_id, *, config=None, display_name=None, idempotency_key=None, validate=True)` | `Execution` |
 | `training.packages(kind=None)` | `list[TrainingPackage]` |
 | `training.validate_config(config, *, kind="sft", package_version=None)` | `TrainingPackage \| None` |
-| `training.package(kind)` | `TrainingPackage`（无 stable 时 `NotFoundError`） |
 | `training.list(*, state=None, updated_since=None, page=None, page_size=None)` | `Page[Execution]` |
 | `training.get(execution_id)` | `Execution` |
 | `training.wait(execution_id, *, timeout=None, poll_interval=10.0)` | `Execution` |
@@ -101,11 +99,12 @@ UserClient(
 | `training.metric_keys(execution_id)` | `list[MetricKey]` |
 | `training.result(execution_id)` | `ExecutionResult` |
 | `training.events(execution_id, *, page=None, page_size=None)` | `Page[ExecutionEvent]` |
-| `models.list(*, page=None, page_size=None)` | `Page[ModelVersion]` |
-| `models.get(version_id, *, owner_uid=None)` | `ModelVersion` |
-| `models.lineage(version_id, *, owner_uid=None)` | `list[ModelVersion]` |
-| `models.delete(version_id)` | `None` |
-| `deployments.create(*, version_id, display_name=None, version_owner_uid=None, source=None)` | `Deployment` |
+| `artifacts.list(*, page=None, page_size=None, kind=None, source=None, base_model=None, training_id=None, keyword=None)` | `Page[Artifact]` |
+| `artifacts.get(artifact_id)` | `Artifact` |
+| `artifacts.filters()` | `ArtifactFilters` |
+| `artifacts.rename(artifact_id, name)` | `Artifact` |
+| `artifacts.delete(artifact_id)` | `None` |
+| `deployments.create(*, artifact_id, display_name=None, source=None)` | `Deployment` |
 | `deployments.wait(deployment_id, *, until="ready", timeout=1800.0, poll_interval=10.0)` | `Deployment` |
 | `deployments.list(*, state=None, page=None, page_size=None)` | `Page[Deployment]` |
 | `deployments.get(deployment_id)` / `stop` / `start` / `delete` | `Deployment` |

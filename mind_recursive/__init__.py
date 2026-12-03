@@ -3,7 +3,7 @@
 Low-level training and sampling against the Mind Recursive platform, for people who write their own
 training loop, plus the session-less platform resources on ``UserClient``:
 datasets (``uc.datasets``), managed training runs with their records, metrics
-and events (``uc.training``), models (``uc.models``), deployments
+and events (``uc.training``), training outputs (``uc.artifacts``), deployments
 (``uc.deployments``) and calls to them in the OpenAI format
 (``uc.chat.completions.create``). Evaluation stays with the web app.
 
@@ -78,6 +78,10 @@ from .trainer import LoraTrainer
 from .user import UserClient
 from .platform import (
     Account,
+    Artifact,
+    ArtifactFilterOption,
+    ArtifactFilters,
+    ArtifactTrainingOption,
     Dataset,
     DatasetFinding,
     DatasetFormatRequirements,
@@ -88,9 +92,7 @@ from .platform import (
     ExecutionEvent,
     ExecutionResult,
     MetricPoint,
-    ModelVersion,
     Page,
-    PlatformCapabilities,
     TrainingConfigError,
     TrainingPackage,
     ValidationReport,
@@ -168,9 +170,11 @@ __all__ = [
     "ExecutionEvent",
     "ExecutionResult",
     "MetricPoint",
-    "ModelVersion",
+    "Artifact",
+    "ArtifactFilterOption",
+    "ArtifactTrainingOption",
+    "ArtifactFilters",
     "Page",
-    "PlatformCapabilities",
     "TrainingPackage",
     "ValidationReport",
     # errors

@@ -27,12 +27,11 @@ from ._errors import ConfigurationError
 from ._transport import JSON_CONTENT_TYPE, AsyncTransport, Transport
 from .platform import (
     Account,
+    Artifacts,
     Chat,
     Datasets,
     Deployments,
-    PlatformCapabilities,
     Training,
-    Models,
     _InferenceHTTP,
     _Platform,
 )
@@ -77,8 +76,9 @@ class UserClient:
         uc.datasets.upload("train.jsonl", type="sft")
         run = uc.training.submit(dataset_version=..., base_model=..., config={...})
         uc.training.wait(run.execution_id)
-        uc.models.get(run.version_id)
-        dep = uc.deployments.wait(uc.deployments.create(version_id=...).deployment_id)
+        for artifact in uc.artifacts.list(training_id=run.execution_id):
+            print(artifact.artifact_id, artifact.kind)
+        dep = uc.deployments.wait(uc.deployments.create(artifact_id=...).deployment_id)
         uc.chat.completions.create(model=dep.public_model_id,
                                    messages=[{"role": "user", "content": "hi"}])
 
@@ -118,9 +118,9 @@ class UserClient:
         #: Managed training: submit / retry, and your training records
         #: (list, wait, cancel, progress, metrics, events).
         self.training = Training(self._platform)
-        #: Your models: the versions managed training produced, and their lineage.
-        self.models = Models(self._platform)
-        #: Deployments of model versions: create, wait, stop, start, delete.
+        #: Training outputs: list / get / filter / rename / delete artifacts.
+        self.artifacts = Artifacts(self._platform)
+        #: Deployments of sampler artifacts: create, wait, stop, start, delete.
         self.deployments = Deployments(self._platform)
         _inference = _InferenceHTTP(self._platform)
         #: OpenAI format: ``uc.chat.completions.create(model=..., messages=...)``.
@@ -156,12 +156,8 @@ class UserClient:
         return ServerCapabilities(supported_models=models)
 
     def whoami(self) -> Account:
-        """Who this key belongs to, and whether it may start training."""
+        """Who this key belongs to. Does not check training admission."""
         return Account.from_wire(self._platform.call("GET", "/me") or {})
-
-    def get_platform_capabilities(self) -> PlatformCapabilities:
-        """Which platform features (training, retry, deployment...) are on."""
-        return PlatformCapabilities.from_wire(self._platform.call("GET", "/capabilities") or {})
 
     def health_check(self) -> bool:
         """Whether the training plane answers ``healthz``.

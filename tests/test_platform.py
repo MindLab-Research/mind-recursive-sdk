@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import asdict
 from typing import Any
 
 import httpx
@@ -128,13 +129,19 @@ class TestEntryAndEnvelope:
         assert cfg.platform_base_url == ORIGIN + ENTRY
 
     def test_whoami_uses_x_api_key_on_the_cli_entry(self, fake, uc):
-        fake.route("GET", "/me", ok({"user_id": "42", "role": "user", "channel": "cli",
-                                     "admission_create": True}))
+        identity = {"user_id": "42", "role": "user", "channel": "cli"}
+        fake.route("GET", "/me", ok(identity))
         me = uc.whoami()
-        assert me.user_id == "42" and me.channel == "cli" and me.admission_create
+        assert asdict(me) == identity
         req = fake.to("/me")[0]
         assert req.headers["x-api-key"] == "sk-test"
         assert "authorization" not in req.headers
+
+    def test_whoami_ignores_obsolete_admission_flags(self, fake, uc):
+        identity = {"user_id": "42", "role": "user", "channel": "cli"}
+        fake.route("GET", "/me", ok({**identity, "admission_create": True,
+                                     "admission_retry": False, "admission_continue": False}))
+        assert asdict(uc.whoami()) == identity
 
     def test_int64_strings_become_ints(self, fake, uc):
         fake.route("GET", "/datasets/ds-1", ok(DATASET))
@@ -313,16 +320,15 @@ class TestTraining:
             uc.training.cancel("ex-1")
         assert len(fake.to("/executions/ex-1/cancel")) == 1
 
-    def test_retry_continue(self, fake, uc):
+    def test_retry_body(self, fake, uc):
         fake.route("POST", "/training/runs/ex-1/retry", ok({**EXECUTION, "retry_of": "ex-1"}))
-        run = uc.training.retry("ex-1", continue_training=True)
+        run = uc.training.retry("ex-1")
         assert run.retry_of == "ex-1"
-        assert json.loads(fake.to("/training/runs/ex-1/retry")[0].content) == {
-            "continue_training": True}
+        assert json.loads(fake.to("/training/runs/ex-1/retry")[0].content) == {}
 
     def test_no_separate_packages_or_executions(self, uc):
         assert not hasattr(uc, "packages") and not hasattr(uc, "executions")
-        assert not hasattr(uc, "versions")
+        assert not hasattr(uc, "versions") and not hasattr(uc, "models")
 
 
 class TestTrainingRecords:
@@ -337,9 +343,9 @@ class TestTrainingRecords:
     def test_wait_until_terminal(self, fake, uc):
         states = iter(["running", "running", "succeeded"])
         fake.route("GET", "/executions/ex-1",
-                   lambda _r: ok({**EXECUTION, "state": next(states), "version_id": "v-1"}))
+                   lambda _r: ok({**EXECUTION, "state": next(states), "base_artifact_id": "art-1"}))
         run = uc.training.wait("ex-1", poll_interval=0.01)
-        assert run.state == "succeeded" and run.version_id == "v-1"
+        assert run.state == "succeeded" and run.base_artifact_id == "art-1"
 
     def test_wait_timeout(self, fake, uc, monkeypatch):
         fake.route("GET", "/executions/ex-1", ok(EXECUTION))
@@ -385,16 +391,54 @@ class TestTrainingRecords:
         uc.training.delete("ex-1")
 
 
-class TestModels:
-    def test_get_list_lineage(self, fake, uc):
-        v = {"version_id": "v-2", "parent_id": "v-1", "upstream": "mint",
-             "train_data_rows": "10"}
-        fake.route("GET", "/versions", ok({"list": [v], "total": "1"}))
-        fake.route("GET", "/versions/v-2", ok(v))
-        fake.route("GET", "/versions/v-2/lineage", ok({"chain": [v, {"version_id": "v-1"}]}))
-        assert uc.models.list().items[0].train_data_rows == 10
-        assert uc.models.get("v-2").upstream == "mint"
-        assert [x.version_id for x in uc.models.lineage("v-2")] == ["v-2", "v-1"]
+class TestArtifacts:
+    def test_list_get_filters_rename_delete(self, fake, uc):
+        a = {"artifact_id": "art-1", "kind": "sampler", "source": "managed",
+             "base_model": "Qwen/Qwen3.8-27B", "name": "step-10", "expired": False}
+        fake.route("GET", "/artifacts", ok({"list": [a], "total": "1"}))
+        fake.route("GET", "/artifacts/art-1", ok(a))
+        fake.route("GET", "/artifacts/filters", ok({
+            "kind_list": [{"value": "sampler", "count": "1"}],
+            "source_list": [{"value": "managed", "count": "1"}],
+            "base_model_list": [{"value": "Qwen/Qwen3.8-27B", "count": "1"}],
+            "training_list": [{"training_id": "ex-1", "source": "managed",
+                               "name": "sft-v1", "count": "1"}],
+        }))
+        fake.route("POST", "/artifacts/art-1/rename", ok({**a, "name": "new"}))
+        fake.route("DELETE", "/artifacts/art-1", ok({}))
+
+        page = uc.artifacts.list(kind="sampler", keyword="step")
+        assert page.total == 1 and page.items[0].is_sampler and page.items[0].deployable
+        q = fake.to("/artifacts")[0].url.params
+        assert q["kind"] == "sampler" and q["keyword"] == "step"
+        assert uc.artifacts.get("art-1").name == "step-10"
+        filters = uc.artifacts.filters()
+        assert filters.kind_list[0].value == "sampler"
+        assert filters.training_list[0].training_id == "ex-1"
+        assert uc.artifacts.rename("art-1", "new").name == "new"
+        uc.artifacts.delete("art-1")
+        assert fake.to("/artifacts/art-1")[-1].method == "DELETE"
+
+    def test_state_artifact_can_train_not_deploy(self, fake, uc):
+        fake.route("GET", "/artifacts/art-2", ok({
+            "artifact_id": "art-2", "kind": "state", "base_model": "Qwen/Qwen3.8-27B"}))
+        art = uc.artifacts.get("art-2")
+        assert art.is_checkpoint and art.can_train and not art.deployable
+
+    @pytest.mark.parametrize("kind", ["state", "sampler"])
+    def test_expired_artifacts_cannot_be_reused(self, fake, uc, kind):
+        fake.route("GET", "/artifacts/art-2", ok({
+            "artifact_id": "art-2", "kind": kind, "base_model": "model",
+            "expired": True, "expires_at": "1700000000000"}))
+        art = uc.artifacts.get("art-2")
+        assert art.expires_at == 1700000000000
+        assert not art.can_train and not art.deployable
+
+    def test_delete_referenced_artifact_is_conflict(self, fake, uc):
+        fake.route("DELETE", "/artifacts/art-1", httpx.Response(
+            200, json={"code": 140254, "message": "artifact is referenced", "metadata": None}))
+        with pytest.raises(mind_recursive.ConflictError):
+            uc.artifacts.delete("art-1")
 
 
 def test_platform_module_exports_resolve():
@@ -404,7 +448,8 @@ def test_platform_module_exports_resolve():
 
 DEPLOYMENT = {
     "deployment_id": "dep-1",
-    "version_id": "v-1",
+    "artifact_id": "art-1",
+    "artifact_name": "step-10",
     "display_name": "sft-v1",
     "desired_state": "active",
     "state": "pending",
@@ -417,15 +462,15 @@ class TestDeployments:
     def test_create_is_sent_once(self, fake, uc):
         fake.route("POST", "/deployments", httpx.Response(503))
         with pytest.raises(mind_recursive.ServerError):
-            uc.deployments.create(version_id="v-1")
+            uc.deployments.create(artifact_id="art-1")
         assert len(fake.to("/deployments")) == 1
 
     def test_create_body(self, fake, uc):
         fake.route("POST", "/deployments", ok(DEPLOYMENT))
-        dep = uc.deployments.create(version_id="v-1", display_name="sft-v1")
+        dep = uc.deployments.create(artifact_id="art-1", display_name="sft-v1")
         assert dep.deployment_id == "dep-1" and dep.state == "pending" and not dep.ready
         assert json.loads(fake.to("/deployments")[0].content) == {
-            "version_id": "v-1", "display_name": "sft-v1"}
+            "artifact_id": "art-1", "display_name": "sft-v1"}
 
     def test_list_get_stop_start_delete(self, fake, uc):
         fake.route("GET", "/deployments", ok({"list": [DEPLOYMENT], "total": "1"}))
@@ -436,7 +481,7 @@ class TestDeployments:
         fake.route("DELETE", "/deployments/dep-1", ok({**DEPLOYMENT, "state": "stopped"}))
         assert uc.deployments.list(state="pending").total == 1
         assert fake.to("/deployments")[0].url.params["state"] == "pending"
-        assert uc.deployments.get("dep-1").version_id == "v-1"
+        assert uc.deployments.get("dep-1").artifact_id == "art-1"
         assert uc.deployments.stop("dep-1").desired_state == "stopped"
         assert uc.deployments.start("dep-1").desired_state == "active"
         assert uc.deployments.delete("dep-1").state == "stopped"
@@ -653,14 +698,3 @@ class TestTrainingConfigValidation:
         assert not fake.to("/training/runs/ex-1/retry")
         uc.training.retry("ex-1")  # no override: nothing to check
         assert len(fake.to("/training/runs/ex-1/retry")) == 1
-
-
-class TestPackageShow:
-    def test_package_returns_stable(self, fake, uc):
-        fake.route("GET", "/packages", ok(PACKAGES))
-        assert uc.training.package("sft").channel == "stable"
-
-    def test_package_without_stable_raises(self, fake, uc):
-        fake.route("GET", "/packages", ok({"list": []}))
-        with pytest.raises(mind_recursive.NotFoundError):
-            uc.training.package("sft")

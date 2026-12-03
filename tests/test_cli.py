@@ -63,6 +63,18 @@ def test_auth_error_maps_to_3(fake, env, capsys):
     assert code == 3 and "credential_invalid" in err
 
 
+@pytest.mark.parametrize("output_flags", [[], ["--json"]])
+def test_whoami_only_displays_identity(fake, env, capsys, output_flags):
+    identity = {"user_id": "42", "role": "user", "channel": "cli"}
+    fake.route("GET", "/me", ok(identity))
+    code, out, err = run([*output_flags, "auth", "whoami"], env, capsys)
+    assert code == 0 and not err
+    assert "42" in out and "user" in out and "cli" in out
+    assert "admission" not in out
+    if output_flags:
+        assert json.loads(out) == identity
+
+
 def test_login_saves_0600_and_logout_keeps_server(fake, env, capsys, tmp_path):
     fake.route("GET", "/me", ok({"user_id": "u1", "role": "user"}))
     code, out, _ = run(["auth", "login", "--api-key", "sk-new", "--server", ORIGIN], env, capsys)
@@ -127,9 +139,58 @@ def test_metrics_reads_one_page(fake, env, capsys):
 
 
 def test_package_show_prints_schema(fake, env, capsys):
-    fake.route("GET", "/packages", ok(PACKAGES))
+    fake.route("GET", "/packages", ok({"list": list(reversed(PACKAGES["list"]))}))
     code, out, _ = run(["train", "package", "show", "sft"], env, capsys)
     assert code == 0 and "config_schema:" in out and "learning_rate" in out
+
+
+def test_package_show_without_stable_exits_with_error(fake, env, capsys):
+    fake.route("GET", "/packages", ok({"list": [PACKAGES["list"][1]]}))
+    code, _, err = run(["train", "package", "show", "sft"], env, capsys)
+    assert code == 1 and "no stable sft package" in err
+
+
+def test_artifact_list_passes_filters_and_displays_artifact(fake, env, capsys):
+    fake.route("GET", "/artifacts", ok({"list": [{
+        "artifact_id": "art-1", "kind": "sampler", "source": "managed",
+        "name": "step-10", "base_model": "model", "training_name": "sft-v1",
+    }], "total": "1"}))
+    code, out, err = run([
+        "artifact", "list", "--kind", "sampler", "--source", "managed",
+        "--base-model", "model", "--training", "ex-1", "--keyword", "step",
+        "--page", "2", "--page-size", "10",
+    ], env, capsys)
+    assert code == 0 and not err and "art-1" in out and "step-10" in out
+    assert dict(fake.to("/artifacts")[0].url.params) == {
+        "kind": "sampler", "source": "managed", "base_model": "model",
+        "training_id": "ex-1", "keyword": "step", "page": "2", "page_size": "10",
+    }
+
+
+def test_train_start_from_state_artifact_sends_artifact_id(fake, env, capsys):
+    fake.route("GET", "/packages", ok(PACKAGES))
+    fake.route("POST", "/training/runs", ok({**EXECUTION, "base_artifact_id": "state-1"}))
+    code, _, err = run([
+        "train", "start", "--dataset", "ds-1", "--base-artifact", "state-1",
+    ], env, capsys)
+    assert code == 0 and not err
+    body = json.loads(fake.to("/training/runs")[0].content)
+    assert body["base_artifact_id"] == "state-1"
+    assert "base_model" not in body and "base_version_id" not in body
+
+
+def test_deployment_create_uses_sampler_artifact(fake, env, capsys):
+    fake.route("POST", "/deployments", ok({
+        "deployment_id": "dep-1", "artifact_id": "sampler-1", "state": "pending",
+    }))
+    code, out, err = run([
+        "--json", "deployment", "create", "--artifact-id", "sampler-1", "--name", "my-model",
+    ], env, capsys)
+    assert code == 0 and not err
+    assert json.loads(out)["artifact_id"] == "sampler-1"
+    assert json.loads(fake.to("/deployments")[0].content) == {
+        "artifact_id": "sampler-1", "display_name": "my-model",
+    }
 
 
 def test_deployment_infer_uses_public_model(fake, env, capsys, tmp_path):

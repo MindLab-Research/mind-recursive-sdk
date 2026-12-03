@@ -37,12 +37,15 @@ uc = mr.UserClient(
 ```python
 uc.health_check()               # bool
 uc.get_server_capabilities()    # ServerCapabilities
-uc.whoami()                     # Account：user_id / role / channel / 训练准入
-uc.get_platform_capabilities()  # PlatformCapabilities：平台开了哪些功能
+uc.whoami()                     # Account：user_id / role / channel
 ```
 
-`whoami()` 和 `get_platform_capabilities()` 走平台入口 `/api/mint/cli/v1`，
-另外两个走 `/api/mindrsi/v1/service`。
+`whoami()` 走平台入口 `/api/mint/cli/v1`，另外两个走 `/api/mindrsi/v1/service`。
+
+`whoami()` 只确认当前凭证的身份，不检查能否创建、重试或继续训练。
+服务端已移除旧的 `admission_create`、`admission_retry`、`admission_continue` 字段，
+SDK 的 `Account` 也不再提供它们。原先用这些字段预判权限的代码，应改为处理实际
+训练请求的返回结果；请求失败时查看异常中的错误码和消息。
 
 `health_check()` 请求 training 面的健康检查，返回 `True` / `False`，不抛异常。
 
@@ -70,7 +73,7 @@ uc.close()
 
 `close()` 只关闭连接，没有 session 要结束。
 
-属性：`config`、`transport`、`datasets`、`training`、`models`、`deployments`、`chat`（`chat.completions`）。
+属性：`config`、`transport`、`datasets`、`training`、`artifacts`、`deployments`、`chat`（`chat.completions`）。
 
 ## 暂未提供的方法
 

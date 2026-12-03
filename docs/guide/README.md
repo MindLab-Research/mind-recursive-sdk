@@ -12,7 +12,7 @@
 | [采样](sampler.md) | token 级采样、logprob、top-k、解码参数 |
 | [上报](reporter.md) | log / event / metric / artifact / summary |
 | [UserClient](user-client.md) | 无 session 的模型与健康查询 |
-| [数据集、托管训练、部署与推理](platform.md) | `uc.datasets` / `uc.training` / `uc.models` / `uc.deployments` / `uc.chat.completions` |
+| [数据集、托管训练、部署与推理](platform.md) | `uc.datasets` / `uc.training` / `uc.artifacts` / `uc.deployments` / `uc.chat.completions` |
 | [Future 与错误](futures-and-errors.md) | `APIFuture`、超时、异常与重试 |
 | [异步调用](async.md) | `*_async` 方法、并发采样、`await sc.aclose()` |
 | [Tinker 迁移](tinker.md) | Tinker 拼写别名：已覆盖、未覆盖与行为差异 |

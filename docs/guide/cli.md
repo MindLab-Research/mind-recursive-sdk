@@ -14,10 +14,9 @@ mind-recursive --help
 | 组 | 命令 |
 |---|---|
 | `auth` | `login` `logout` `whoami` |
-| `capabilities` | `list` |
 | `dataset` | `upload` `list` `show` `rows` `report` `note` `delete` `download` |
 | `train` | `start` `retry` `list` `show` `cancel` `rename` `delete` `wait` `progress` `metrics` `metric-keys` `result` `events` `package list` `package show` |
-| `model` | `list` `show` `lineage` `delete` |
+| `artifact` | `list` `show` `filters` `rename` `delete` |
 | `deployment` | `create` `list` `show` `stop` `start` `delete` `infer` |
 
 托管训练目前只有 SFT。RL / GRPO 用 `ServiceClient` 在 Python 里编排，没有命令行形式；训练循环、采样、异步方法同理。
@@ -44,4 +43,4 @@ mind-recursive --help
 | 3 | 未登录或认证失败 |
 | 10 / 11 / 12 | `train wait`：失败 / 已取消 / 等待超时（`--max-wait`） |
 
-`--json` 输出 SDK 解析后的字段。需要服务端原始 payload 的对象（`Execution`、`ModelVersion` 等）带 `raw` 字段。
+`--json` 输出 SDK 解析后的字段。需要服务端原始 payload 的对象（`Execution`、`Artifact` 等）带 `raw` 字段。

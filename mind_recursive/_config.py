@@ -123,7 +123,7 @@ SERVICE_TRAIN_SEGMENT = "/service/train"
 #: summary, keyed by the client's own ``session_id``.
 REPORT_SEGMENT = "/service/report"
 
-#: The platform API root: datasets, managed training, models and deployments
+#: The platform API root: datasets, managed training, artifacts and deployments
 #: (``mind_recursive.platform``). A sibling of :data:`MIND_RECURSIVE_PREFIX`,
 #: not a segment under it.
 PLATFORM_PREFIX = "/api/mint/cli/v1"
