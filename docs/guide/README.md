@@ -7,6 +7,7 @@
 | [快速开始](quickstart.md) | 从空环境跑通一次训练、保存和采样 |
 | [ServiceClient](service-client.md) | 认证、base URL、session 生命周期 |
 | [训练](trainer.md) | `forward_backward`、`optim_step`、Adam 参数、自动分块 |
+| [自定义 loss 与 DPO](custom-loss.md) | Python 回调契约、梯度传递、偏好对训练配方 |
 | [数据与 batch](data.md) | `Datum`、`ModelInput`、`TensorData`、loss mask |
 | [Checkpoint 与续训](checkpoints.md) | 两种 save、加载、从 checkpoint 起训 |
 | [采样](sampler.md) | token 级采样、logprob、top-k、解码参数 |

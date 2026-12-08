@@ -98,6 +98,7 @@ from .platform import (
     ValidationReport,
 )
 from .types import (
+    CustomLossFn,
     AdamParams,
     Datum,
     LossFnType,
@@ -123,6 +124,7 @@ from .types import (
 # 版本号单一事实源见 mind_recursive/_version.py（读 pyproject.toml 的 version）。
 
 __all__ = [
+    "CustomLossFn",
     "__version__",
     "SDK_VERSION",
     # the client, and what it creates

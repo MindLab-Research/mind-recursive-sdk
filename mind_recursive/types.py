@@ -11,11 +11,22 @@ these are our classes: ``isinstance(x, tinker.Datum)`` is false.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence, TYPE_CHECKING
 
 import numpy as np
 
+if TYPE_CHECKING:
+    import torch
+
+#: A client-side callback over the complete batch's target-token logprobs.
+#: Each tensor has shape [L_i]; return a differentiable scalar and metrics.
+CustomLossFn = Callable[
+    [list["Datum"], list["torch.Tensor"]],
+    tuple["torch.Tensor", dict[str, float]],
+]
+
 __all__ = [
+    "CustomLossFn",
     "LossFnType",
     "SamplerKind",
     "TensorDtype",
@@ -41,7 +52,8 @@ __all__ = [
     "MINT_ADAM_CONSTRAINT",
 ]
 
-#: Loss functions the server accepts. Mirrors tinker.types.loss_fn_type.
+#: Tinker-shaped loss names. Availability depends on the selected backend.
+#: ``custom`` is not a Python callback; use ``forward_backward_custom`` for one.
 LossFnType = Literal[
     "cross_entropy",
     "importance_sampling",

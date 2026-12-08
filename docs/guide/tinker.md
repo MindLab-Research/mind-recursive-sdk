@@ -122,7 +122,7 @@ sc.close("success", detail="training complete").result()
 | `RestClient` / `AdminClient` | 不提供；用户级查询用 `UserClient`（只有 `health_check` / `get_server_capabilities`） |
 | `get_console_url` | 不提供；没有控制台 URL 概念 |
 | `copy_weights` | 不提供；平台没有 project 概念 |
-| `create_custom_loss` / `forward_backward_custom` | 不提供；自定义 loss 图契约未定 |
+| `create_custom_loss` | 不提供；服务端 loss 图注册未接入 |
 | `save_weights_external` / `external_weights_upload_*` | 不提供；v1 用 `mint://` checkpoint |
 | `get_tokenizer` | 不提供；tokenisation 留在 recipe 层，SDK 只认 token |
 | `get_sampler_handle` / `from_sampler_handle` | 不提供；sampler 生命周期由 session 管理 |
@@ -130,6 +130,10 @@ sc.close("success", detail="training complete").result()
 | telemetry / audit / billing | 不提供 |
 | `*_async` / `await` | 提供；原生 async 传输，同名方法，后端接口不变 |
 | `DimuonParams` 等非 Adam 优化器 | 不接受；`optim_params` 只接受 `AdamParams` |
+
+客户端 Python 回调支持 `forward_backward_custom(data, loss_fn)` 和原生 async 版。
+回调契约与 DPO 配方见[自定义 loss](custom-loss.md)。同步调用先等待前向和回调，
+再返回反向 Future；当前只接受 `[L]` 的目标 token，不支持服务器 LossHandle。
 | `retry_config` | 不接受；重试策略在 `ServiceClient(max_retries=...)` |
 | `weights_access_token` | 不接受；平台不支持跨账号读取 |
 | `create_training_client_from_state(path)` 不传 `base_model` | 不支持；本版本 `base_model` 必填 |

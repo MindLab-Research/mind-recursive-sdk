@@ -19,7 +19,9 @@ a learning rate cannot trip it.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import logging
+import threading
 from typing import Any, Callable, Sequence
 
 from . import _protocol as P
@@ -28,6 +30,7 @@ from ._futures import APIFuture, FutureResolver
 from ._proto import encode_forward_backward_request
 from .types import (
     AdamParams,
+    CustomLossFn,
     Datum,
     ForwardBackwardOutput,
     LoraConfig,
@@ -39,6 +42,8 @@ from .types import (
 __all__ = ["LoraTrainer"]
 
 log = logging.getLogger("mind_recursive.trainer")
+
+_CUSTOM_OWNER: ContextVar[object | None] = ContextVar("mind_recursive_custom_owner", default=None)
 
 
 class _ArtifactFuture(APIFuture[str]):
@@ -235,6 +240,9 @@ class LoraTrainer:
         self._lora_config = lora_config
         # seq_id must be >= 1: a 0 trips the server's range check.
         self._seq = 0
+        self._sequence_lock = threading.Lock()
+        self._custom_owner: object | None = None
+        self._custom_error: BaseException | None = None
 
     # -- introspection --------------------------------------------------------
     @property
@@ -271,8 +279,33 @@ class LoraTrainer:
         return self
 
     def _next_seq(self) -> int:
-        self._seq += 1
-        return self._seq
+        with self._sequence_lock:
+            if self._custom_error is not None:
+                raise RuntimeError(
+                    "Custom backward failed; create a new trainer from a saved checkpoint "
+                    "before submitting more training requests"
+                ) from self._custom_error
+            if self._custom_owner is not None and _CUSTOM_OWNER.get() is not self._custom_owner:
+                raise RuntimeError("A custom loss is in progress on this trainer; wait for it first")
+            self._seq += 1
+            return self._seq
+
+    def _begin_custom_loss(self) -> object:
+        with self._sequence_lock:
+            if self._custom_owner is not None:
+                raise RuntimeError("A custom loss is already in progress on this trainer")
+            if self._custom_error is not None:
+                raise RuntimeError("Custom backward failed; create a new trainer") from self._custom_error
+            self._custom_owner = object()
+            return self._custom_owner
+
+    def _end_custom_loss(self) -> None:
+        with self._sequence_lock:
+            self._custom_owner = None
+
+    def _fail_custom_loss(self, error: BaseException) -> None:
+        with self._sequence_lock:
+            self._custom_error = error
 
     # -- the step -------------------------------------------------------------
     def forward_backward(
@@ -338,6 +371,75 @@ class LoraTrainer:
             loss_fn_config=loss_fn_config,
             forward_only=True,
         )
+
+    def forward_backward_custom(
+        self,
+        data: Sequence[Datum],
+        loss_fn: CustomLossFn,
+    ) -> APIFuture[ForwardBackwardOutput]:
+        """Differentiate a local Python loss on target-token logprobs.
+
+        ``loss_fn(data, logprobs_list)`` receives the complete batch, including
+        any callback-only ``loss_fn_inputs`` fields. Each logprob tensor is a
+        CPU float32 PyTorch leaf of shape ``[L_i]`` with ``requires_grad=True``.
+        Return ``(loss, metrics)``: a finite, differentiable scalar Tensor
+        (shape ``[]``) and a ``dict[str, float]``. Apply masks and choose a
+        sum/mean reduction inside the callback; neither is applied implicitly.
+        Callbacks must not mutate the data or issue requests on this trainer.
+
+        Requires ``pip install 'mind-recursive[custom-loss]'``. Only one target
+        per position is supported. The callback runs locally, not on the
+        server, and never receives full-vocabulary logits. It can compare
+        several sequences, such as chosen/rejected pairs in a DPO objective.
+
+        This method waits for the forward pass and the callback, then submits
+        an importance-sampling surrogate backward and returns its future.
+        Concurrent requests on this trainer are rejected during preparation.
+        The model parameters must remain unchanged between the two passes,
+        including requests from other handles to the same training model.
+        Use one custom call per optimizer step: its surrogate has unit total
+        weight mass, so MinT averages multiple accumulated custom calls.
+
+        The output's ``loss:sum`` and ``loss:mean`` both report the callback's
+        scalar; the backend objective is retained as ``surrogate_loss:sum``.
+        ``optim_step`` remains a separate call. A failed backward may leave
+        partial gradients; restore a checkpoint into a new trainer to resume.
+
+        Example::
+
+            def squared_logprob(data, logprobs):
+                loss = sum(lp.square().sum() for lp in logprobs)
+                return loss, {"squared_logprob": loss.detach().item()}
+
+            result = trainer.forward_backward_custom(batch, squared_logprob).result()
+            trainer.optim_step().result()
+        """
+        from . import _custom_loss as custom
+
+        batch = list(data)
+        forward_data = custom.prepare(batch, loss_fn)
+        owner = self._begin_custom_loss()
+        try:
+            token = _CUSTOM_OWNER.set(owner)
+            try:
+                forward = self.forward(forward_data, "cross_entropy").result()
+            finally:
+                _CUSTOM_OWNER.reset(token)
+            backward_data, loss, metrics = custom.differentiate(batch, loss_fn, forward)
+            token = _CUSTOM_OWNER.set(owner)
+            try:
+                try:
+                    future = self.forward_backward(backward_data, "importance_sampling")
+                except Exception as exc:
+                    self._fail_custom_loss(exc)
+                    raise
+            finally:
+                _CUSTOM_OWNER.reset(token)
+            return custom.CustomLossFuture(
+                future, loss, metrics, self._fail_custom_loss
+            )
+        finally:
+            self._end_custom_loss()
 
     def _split_batch(self, batch: list[Datum]) -> list[list[Datum]]:
         """Split a batch to respect ``fwdbwd_max_chunk_{len,bytes_count}``.
@@ -914,6 +1016,42 @@ class LoraTrainer:
         return await self.forward_backward_async(
             data, loss_fn, loss_fn_config, forward_only=True
         )
+
+    async def forward_backward_custom_async(
+        self,
+        data: Sequence[Datum],
+        loss_fn: CustomLossFn,
+    ) -> ForwardBackwardOutput:
+        """Native async twin of :meth:`forward_backward_custom`.
+
+        Await the complete two-pass operation; the callback itself is a
+        synchronous Python function. Cancellation during backward requires
+        resuming from a checkpoint with a new trainer.
+        """
+        from . import _custom_loss as custom
+
+        batch = list(data)
+        forward_data = custom.prepare(batch, loss_fn)
+        owner = self._begin_custom_loss()
+        try:
+            token = _CUSTOM_OWNER.set(owner)
+            try:
+                forward = await self.forward_async(forward_data, "cross_entropy")
+            finally:
+                _CUSTOM_OWNER.reset(token)
+            backward_data, loss, metrics = custom.differentiate(batch, loss_fn, forward)
+            token = _CUSTOM_OWNER.set(owner)
+            try:
+                try:
+                    output = await self.forward_backward_async(backward_data, "importance_sampling")
+                except (Exception, asyncio.CancelledError) as exc:
+                    self._fail_custom_loss(exc)
+                    raise
+            finally:
+                _CUSTOM_OWNER.reset(token)
+            return custom.finish(output, loss, metrics)
+        finally:
+            self._end_custom_loss()
 
     async def optim_step_async(
         self,

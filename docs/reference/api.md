@@ -32,6 +32,7 @@ mr.ImageChunk
 mr.DmelChunk
 mr.TensorDtype
 mr.LossFnType
+mr.CustomLossFn
 mr.SamplerKind
 mr.ClientConfig
 mr.Config
@@ -171,6 +172,8 @@ Tinker 拼写：
 |---|---|---|
 | `forward_backward(data, loss_fn="cross_entropy", loss_fn_config=None, *, forward_only=False)` | `APIFuture[ForwardBackwardOutput]` | 前向 + 反向 |
 | `forward(data, loss_fn="cross_entropy", loss_fn_config=None)` | `APIFuture[ForwardBackwardOutput]` | Tinker 拼写；`forward_only=True` |
+| `forward_backward_custom(data, loss_fn)` | `APIFuture[ForwardBackwardOutput]` | 本地回调计算自定义 loss；先等待前向与回调，再返回反向请求的 future |
+| `await forward_backward_custom_async(data, loss_fn)` | `ForwardBackwardOutput` | 原生 async，等待完整自定义 loss 操作 |
 | `optim_step(optim_params=None, *, adam_params=None)` | `APIFuture[dict[str, Any]]` | 应用梯度；只接受 `AdamParams` |
 | `save_weights_only(name, ttl_seconds=None, user_metadata=None, *, overwrite=False)` | `APIFuture[str]` | 持久保存权重到 `adapters/`；默认不带 TTL；`ephemeral` 前缀保留给临时导出 |
 | `save_state(name, ttl_seconds=None, overwrite=False, user_metadata=None)` | `APIFuture[str]` | 保存权重 + 优化器到 `checkpoints/`；默认带 72h TTL |
@@ -185,6 +188,9 @@ Tinker 拼写：
 | `result()` | `LoraTrainer` | 兼容壳，返回自身 |
 
 属性：`model_id`、`base_model`、`lora_config`、`session_id`。
+
+自定义 loss 的回调契约、PyTorch 可选依赖和 DPO 配方见
+[自定义 loss 与 DPO](../guide/custom-loss.md)。
 
 Tinker 别名：
 

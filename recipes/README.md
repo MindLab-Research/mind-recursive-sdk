@@ -49,6 +49,7 @@ CONFIG = Config()
 | [`01_sft.py`](01_sft.py) | **SFT**。最常用的那条路，从 JSONL 到可部署权重 | 270 |
 | [`02_sft_full.py`](02_sft_full.py) | SFT 加上该有的东西：验证集、断点续训、早停、LR schedule | 307 |
 | [`03_grpo.py`](03_grpo.py) | **GRPO**。采样 → 打分 → 组内归一化 → 策略梯度 | 369 |
+| [`05_dpo.py`](05_dpo.py) | **DPO**。缓存初始参考分数 → 偏好对自定义 loss → 更新；需 `custom-loss` extra | — |
 | [`_common.py`](_common.py) | 几个 recipe 共用的小工具（读数据、分批、计时） | 134 |
 | [`_renderer.py`](_renderer.py) | 消息 → token + loss mask。**不是 SDK 的一部分**，归 cookbook 的那类代码 | 376 |
 

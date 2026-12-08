@@ -21,7 +21,7 @@ sampling surface. The shells are deliberately thin:
 * ``close(status, detail)`` accepts the upstream call shape and returns a
   completed future-shaped object; the two arguments are recorded on the
   ``session.closing`` lifecycle event;
-* ``TrainingClient.forward``, ``optim_step(optim_params=...)``,
+* ``TrainingClient.forward``, client-side ``forward_backward_custom``, ``optim_step(optim_params=...)``,
   ``Sampler.compute_logprobs`` and positional ``save_state`` /
   ``save_weights_for_sampler`` / ``create_sampling_client`` are supported as
   shells over the native implementation;
@@ -57,8 +57,8 @@ What does not carry over, and is not faked:
   ``except mind_recursive.MindRecursiveError``;
 * async twins are provided with the same names as upstream (``forward_backward_async``,
   ``sample_async``, ...), backed by a native ``httpx.AsyncClient``;
-* ``RestClient`` / ``AdminClient``, custom losses (``create_custom_loss`` /
-  ``forward_backward_custom``), external weights export, console URLs,
+* ``RestClient`` / ``AdminClient``, server-side custom loss registration
+  (``create_custom_loss``), external weights export, console URLs,
   telemetry, custom-loss handles, and ``get_tokenizer`` (this SDK keeps tokenisation
   in the recipe layer);
 * non-Adam optimizers -- ``optim_params`` accepts our ``AdamParams`` only;

@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._errors import ConfigurationError
-from .types import ForwardBackwardOutput, SampleResponse
+from .types import ForwardBackwardOutput, SampleResponse, TensorData
 
 __all__ = [
     "PATH_CAPABILITIES",
@@ -232,9 +232,21 @@ def parse_forward_backward_output(
         for key, value in (payload.get("metrics") or {}).items()
         if isinstance(value, (int, float))
     }
+    outputs = []
+    for row in payload.get("loss_fn_outputs") or []:
+        outputs.append({
+            name: TensorData(
+                data=value["data"],
+                dtype=value.get("dtype", "float32"),
+                shape=value.get("shape"),
+                sparse_crow_indices=value.get("sparse_crow_indices"),
+                sparse_col_indices=value.get("sparse_col_indices"),
+            )
+            for name, value in row.items()
+        })
     return ForwardBackwardOutput(
         loss_fn_output_type=str(payload.get("loss_fn_output_type") or "ArrayRecord"),
-        loss_fn_outputs=[],
+        loss_fn_outputs=outputs,
         metrics=metrics,
     )
 

@@ -181,6 +181,9 @@ class FakeRelay:
         default_factory=lambda: {"loss:mean": 0.5, "num_tokens:sum": 128.0}
     )
     per_datum_logprobs: list[list[float]] | None = None
+    #: Optional differentiable model for custom-loss integration tests.
+    training_model: Any = None
+    training_response_json: bool = False
     #: Fixed token groups for ``asample``; ``None`` varies them per call.
     sample_token_groups: list[list[int]] | None = None
     #: Texts to tokenise for ``asample`` (needs ``sample_tokenizer``). Lets a
@@ -301,16 +304,31 @@ class FakeRelay:
         # -- training plane (under /train) ------------------------------------
         if path == "/api/mindrsi/v1/train/forward_backward":
             request_id = self._next_id("req-fwdbwd")
-            self._futures[request_id] = {
-                "__proto__": encode_forward_backward_output(
-                    metrics=dict(self.metrics),
-                    per_datum_logprobs=self.per_datum_logprobs,
-                )
-            }
+            metrics, logprobs = self.metrics, self.per_datum_logprobs
+            if self.training_model is not None:
+                metrics, logprobs = self.training_model.forward_backward(body)
+            if self.training_response_json:
+                self._futures[request_id] = {
+                    "loss_fn_output_type": "ArrayRecord",
+                    "metrics": dict(metrics),
+                    "loss_fn_outputs": [
+                        {"logprobs": {"data": row, "dtype": "float32", "shape": [len(row)]}}
+                        for row in (logprobs or [])
+                    ],
+                }
+            else:
+                self._futures[request_id] = {
+                    "__proto__": encode_forward_backward_output(
+                        metrics=dict(metrics),
+                        per_datum_logprobs=logprobs,
+                    )
+                }
             return httpx.Response(200, json={"request_id": request_id})
 
         if path == "/api/mindrsi/v1/train/optim_step":
             request_id = self._next_id("req-optim")
+            if self.training_model is not None:
+                self.training_model.optim_step()
             self._futures[request_id] = {"type": "optim_step", "grad_norm": 1.25}
             return httpx.Response(200, json={"request_id": request_id})
 

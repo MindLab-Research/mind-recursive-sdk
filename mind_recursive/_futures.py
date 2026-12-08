@@ -266,12 +266,37 @@ class APIFuture(Generic[T]):
         :meth:`mind_recursive.Sampler.compute_logprobs` extracts
         ``SampleResponse.prompt_logprobs`` out of the sampling future.
         """
-        return APIFuture(
-            self._request_id,
-            self._resolver,
-            lambda payload: fn(self._parse(payload)),
-        )
+        return _MappedFuture(self, fn)
 
     def __repr__(self) -> str:
         state = "done" if self._done else "pending"
         return f"<APIFuture {self._request_id} {state}>"
+
+
+class _MappedFuture(APIFuture[U], Generic[T, U]):
+    """Map any result-bearing future, including a chunked or custom operation."""
+
+    def __init__(self, parent: APIFuture[T], fn: Callable[[T], U]) -> None:
+        self._parent = parent
+        self._fn = fn
+        self._request_id = parent.request_id
+        self._value: U | None = None
+        self._error: Exception | None = None
+        self._done = False
+        self._lock = threading.Lock()
+
+    def result(self, timeout: float | None = None) -> U:
+        with self._lock:
+            if not self._done:
+                try:
+                    self._value = self._fn(self._parent.result(timeout))
+                except FutureTimeoutError:
+                    raise
+                except Exception as exc:
+                    self._error = exc
+                    self._done = True
+                    raise
+                self._done = True
+            if self._error is not None:
+                raise self._error
+            return self._value  # type: ignore[return-value]
