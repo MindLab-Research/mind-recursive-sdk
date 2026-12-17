@@ -45,7 +45,7 @@ asyncio.run(main())
 
 | 对象 | async 方法 |
 |---|---|
-| `ServiceClient` | `create_lora_trainer_async` / `create_lora_trainer_from_state_async` / `create_sampler_async` / `create_sampling_client_async` / `create_training_client_from_state(_with_optimizer)_async` / `get_server_capabilities_async` / `close_async` |
+| `ServiceClient` | `create_full_trainer_async` / `create_lora_trainer_async` / `create_lora_trainer_from_state_async` / `create_sampler_async` / `create_sampling_client_async` / `create_training_client_from_state(_with_optimizer)_async` / `get_server_capabilities_async` / `close_async` |
 | `LoraTrainer` | `forward_async` / `forward_backward_async` / `optim_step_async` / `save_weights_only_async`（别名 `save_weights_for_sampler_async`）/ `save_state_async` / `load_weights_async` / `load_state_async` / `load_state_with_optimizer_async` / `get_info_async` / `create_sampler_async` / `create_sampling_client_async` / `save_weights_and_get_sampler_async` / `save_weights_and_get_sampling_client_async` |
 | `Sampler` | `sample_async` / `compute_logprobs_async` / `get_base_model_async` |
 | `UserClient` | `get_server_capabilities_async` / `health_check_async` / `close_async` |

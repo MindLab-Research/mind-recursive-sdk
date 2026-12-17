@@ -97,6 +97,21 @@ trainer.load_state_with_optimizer(path).result()    # 权重 + 优化器
 
 ## 从 checkpoint 起训
 
+全参和 LoRA 训练都可以从 `save_state` 返回的路径创建新 trainer。根据用途选择其中一种调用。
+
+```python
+# 只加载权重，重新初始化优化器
+trainer = sc.create_training_client_from_state(state_path)
+
+# 同时恢复权重和优化器，继续上次训练
+trainer = sc.create_training_client_from_state_with_optimizer(state_path)
+```
+
+通用入口从 checkpoint 继承基座和训练模式。Jev 恢复优化器时，训练进程数（rank 数）要与保存时一致。
+调用方需自行记录数据进度。恢复后再次保存时，使用新返回的路径。
+
+### 指定 LoRA 配置
+
 `create_lora_trainer_from_state` 在一次提交里创建模型并加载 checkpoint：
 
 ```python
@@ -169,9 +184,8 @@ trainer.get_info().lora_rank  # 8
 
 ### base model 身份
 
-`base_model` 必须是这个 checkpoint 对应的模型。当前服务端不会从 artifact 推断
-`base_model`，SDK 也不做本地身份校验；传错时可能加载成功，所以续训时要自己保证
-`base_model` 与保存 checkpoint 时一致。
+通用恢复方法可以省略 `base_model`。`create_lora_trainer_from_state` 要求显式传入。
+服务端会校验模型访问权限，并拒绝与 checkpoint 基座不一致的请求。
 
 ## 两种续训方式怎么选
 

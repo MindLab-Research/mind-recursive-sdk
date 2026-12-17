@@ -23,6 +23,39 @@ trainer = sc.create_lora_trainer("Qwen/Qwen3.8-27B", rank=16)
 创建会提交 `create_model` 并等到 `model_id` 返回。trainer 不持有连接，只是 session
 下的一个服务端模型。
 
+## 全参训练
+
+选择已开通全参训练的模型。普通语言模型使用 `cross_entropy`，训练数据与 LoRA SFT 相同。
+
+```python
+trainer = sc.create_full_trainer(base_model=served_model)
+out = trainer.forward_backward(batch, loss_fn="cross_entropy").result()
+trainer.optim_step(mr.AdamParams(learning_rate=1e-6)).result()
+state_path = trainer.save_state("step-1").result()
+```
+
+Jev 使用同一入口。每道题编码成一条序列，最后一个 token 是查询标记。
+`jev_option_positions` 是候选标记的位置（int64），`jev_target_probs` 是按相同顺序排列的目标概率（float32）。
+
+```python
+trainer = sc.create_full_trainer(base_model=jev_model)
+questions = [
+    mr.Datum(
+        mr.ModelInput.from_ints(row["input_ids"]),
+        {
+            "jev_option_positions": row["option_positions"],
+            "jev_target_probs": row["target_probs"],
+        },
+    )
+    for row in encoded_questions
+]
+out = trainer.forward_backward(questions, loss_fn="jev_cross_entropy").result()
+trainer.optim_step(mr.AdamParams(learning_rate=1e-6, beta2=0.95)).result()
+state_path = trainer.save_state("latest", overwrite=True).result()
+```
+
+全参训练用 `save_state` 保存训练检查点。[恢复训练](checkpoints.md#从-checkpoint-起训)时可选择是否加载优化器。
+
 ## 方法
 
 | 方法 | 返回 | 说明 |
@@ -60,7 +93,7 @@ val = trainer.forward_backward(val_batch, forward_only=True).result()
 `loss_fn` 可取值：
 
 ```text
-cross_entropy  importance_sampling  ppo  cispo  dro  gspo  stable_reinforce  custom
+cross_entropy  jev_cross_entropy  importance_sampling  ppo  cispo  dro  gspo  stable_reinforce  custom
 ```
 
 `loss_fn_config` 是传给服务端的可选参数 dict。
@@ -71,7 +104,7 @@ cross_entropy  importance_sampling  ppo  cispo  dro  gspo  stable_reinforce  cus
 trainer.optim_step(mr.AdamParams(learning_rate=1e-4)).result()
 ```
 
-MinT 的 FSDP2 后端只接受这一组：
+全参训练由所选模型的后端校验 AdamW 参数。LoRA 的 FSDP2 后端要求以下参数。
 
 ```text
 beta1=0.9, beta2=0.999, eps=1e-8, lora_plus_ratio=1
@@ -97,7 +130,7 @@ future 以 `RequestFailedError` 结束。
 超过任一预算的 batch 会被 SDK 自动切成多块分别提交，再把各块的 metrics 合并：
 
 - `:sum` 直接相加；
-- `:mean` 按各块 token 数加权；
+- Jev 的 `:mean` 按各块题数（`num_sequences:sum`）加权，其他损失按 token 数加权。
 - `:max` / `:min` 取极值；
 - 其它键取简单平均。
 
@@ -131,7 +164,7 @@ info.extra            # 未建模的服务端字段
 
 `get_info()` 是同步调用。所有字段都可选；缺失表示服务端没有返回，不是错误。
 
-从 checkpoint 创建 trainer 时，如果没有同时显式给出 `rank`、`train_mlp`、
+使用 `create_lora_trainer_from_state` 时，如果没有同时显式给出 `rank`、`train_mlp`、
 `train_attn`，`trainer.lora_config` 是 `None`，而 `get_info()` 也查不到 effective
 rank：这两个字段只反映建模请求里显式带上的值。续训不传 `rank` 时 `is_lora` 是
 `False`、`lora_rank` 是 `None`，与 checkpoint 实际存的结构无关。见

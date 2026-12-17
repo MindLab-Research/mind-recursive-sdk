@@ -10,7 +10,7 @@ protobuf and may be zstd-compressed when the server's ``client/config`` says so.
 chunk) and ``fwdbwd_max_chunk_bytes_count`` (bytes per chunk). A batch larger
 than either budget is split and the per-chunk metrics are recombined.
 
-**Adam parameters.** The backend accepts exactly one set and rejects anything
+**Adam parameters.** The LoRA FSDP2 backend accepts one set and rejects anything
 else with ``UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, eps=1e-8 and
 lora_plus_ratio=1``. Our defaults are those values, so a caller who only sets
 a learning rate cannot trip it.
@@ -221,9 +221,9 @@ def _maybe_compress(body: bytes) -> tuple[bytes, str | None]:
 class LoraTrainer:
     """A training model inside a session.
 
-    Obtained from :meth:`mind_recursive.ServiceClient.create_lora_trainer` or
-    :meth:`mind_recursive.ServiceClient.create_lora_trainer_from_state`, not
-    constructed directly.
+    ServiceClient creates this handle for LoRA and full-parameter training.
+    Use ``save_state`` for resumable checkpoints. Sampler exports require a
+    backend that supports them.
     """
 
     def __init__(
@@ -233,11 +233,13 @@ class LoraTrainer:
         model_id: str,
         base_model: str,
         lora_config: LoraConfig | None,
+        full_training: bool = False,
     ) -> None:
         self._service = service
         self._model_id = model_id
         self._base_model = base_model
         self._lora_config = lora_config
+        self._full_training = full_training
         # seq_id must be >= 1: a 0 trips the server's range check.
         self._seq = 0
         self._sequence_lock = threading.Lock()
@@ -255,7 +257,7 @@ class LoraTrainer:
 
     @property
     def lora_config(self) -> LoraConfig | None:
-        """The requested structure, or ``None`` when the server resolves it.
+        """The requested LoRA structure, or ``None`` for full or inherited training.
 
         ``create_lora_trainer_from_state`` leaves the structure to the
         checkpoint unless the caller passes every field, so this is ``None``
@@ -522,9 +524,8 @@ class LoraTrainer:
             adam_params: legacy keyword alias for the same value. Passing both
                 raises, matching upstream.
 
-        Defaults satisfy the backend's FSDP2 constraint, so ``optim_step()``
-        always passes validation. A violating override is sent as given, with a
-        warning -- we do not silently rewrite a caller's hyperparameters.
+        Defaults satisfy LoRA FSDP2 constraints. Full training uses the
+        model's server-side validation. Overrides are sent as given.
 
         Returns:
             A future resolving to the server's response (carries ``grad_norm``
@@ -540,7 +541,7 @@ class LoraTrainer:
                 "mind_recursive supports AdamParams only; a non-Adam optimizer has no "
                 "wire representation in this SDK"
             )
-        violations = params.violations()
+        violations = {} if self._full_training else params.violations()
         if violations:
             detail = ", ".join(
                 f"{name}={given!r} (backend requires {required!r})"
@@ -703,7 +704,7 @@ class LoraTrainer:
 
         Written under ``mint://.../checkpoints/...``. Only this product can
         start a training resume -- hand it to
-        :meth:`~mind_recursive.ServiceClient.create_lora_trainer_from_state`, or to
+        :meth:`~mind_recursive.ServiceClient.create_training_client_from_state_with_optimizer`, or to
         :meth:`load_state_with_optimizer` to load it into a live model.
         A weights-only path cannot: the server rejects it as a training
         source.
@@ -1321,8 +1322,7 @@ class _CombinedForwardBackward:
     """Presents several chunk futures as one.
 
     Metrics are recombined the way the server would have: sums stay sums, and
-    means are re-weighted by each chunk's token count rather than averaged
-    naively, which would bias toward small chunks.
+    means use the number of questions for Jev and token counts otherwise.
     """
 
     __slots__ = ("_futures", "_value")
@@ -1355,7 +1355,14 @@ def _merge_outputs(parts: list[ForwardBackwardOutput]) -> ForwardBackwardOutput:
         return parts[0]
 
     merged: dict[str, float] = {}
-    weights = [float(p.metrics.get("num_tokens:sum") or 0.0) for p in parts]
+    # Jev contributes one candidate cross-entropy per question, regardless
+    # of sequence length and number of options.
+    if parts[0].loss_fn_output_type.rsplit(":", 1)[-1] == "JevCrossEntropyLossReturn":
+        weights = [float(p.metrics.get("num_sequences:sum") or 0.0) for p in parts]
+        if any(w <= 0 for w in weights):
+            raise ConfigurationError("Jev chunks require a positive num_sequences:sum")
+    else:
+        weights = [float(p.metrics.get("num_tokens:sum") or 0.0) for p in parts]
     total_weight = sum(weights)
 
     keys = {key for part in parts for key in part.metrics}
@@ -1367,8 +1374,6 @@ def _merge_outputs(parts: list[ForwardBackwardOutput]) -> ForwardBackwardOutput:
         if key.endswith(":sum"):
             merged[key] = sum(v for v, _ in present)
         elif key.endswith(":mean") and total_weight > 0:
-            # Token-weighted, so a 1-datum chunk does not count as much as a
-            # 1000-datum chunk.
             weighted = sum(v * w for v, w in present)
             denominator = sum(w for _, w in present) or 1.0
             merged[key] = weighted / denominator

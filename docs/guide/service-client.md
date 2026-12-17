@@ -136,8 +136,8 @@ with mr.ServiceClient() as sc:
 |---|---|
 | `create_lora_training_client` | `create_lora_trainer`（别名） |
 | `create_sampling_client` | `create_sampler`（薄壳，接受上游的位置参数） |
-| `create_training_client_from_state` | `create_lora_trainer_from_state`（薄壳） |
-| `create_training_client_from_state_with_optimizer` | 同上，`load_optimizer=True` |
+| `create_training_client_from_state` | 从训练检查点加载全参或 LoRA 权重，基座可省略 |
+| `create_training_client_from_state_with_optimizer` | 从训练检查点恢复权重和优化器，基座可省略 |
 
 ```python
 sc.create_lora_training_client("Qwen/Qwen3.8-27B", 32).result()

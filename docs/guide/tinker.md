@@ -34,8 +34,8 @@ from mind_recursive import tinker
 |---|---|
 | `create_lora_training_client` | `create_lora_trainer`（别名） |
 | `create_sampling_client` | `create_sampler`（薄壳） |
-| `create_training_client_from_state` | `create_lora_trainer_from_state`（薄壳） |
-| `create_training_client_from_state_with_optimizer` | 同上的 `load_optimizer=True` |
+| `create_training_client_from_state` | 从训练检查点加载全参或 LoRA 权重，基座可省略 |
+| `create_training_client_from_state_with_optimizer` | 从训练检查点恢复权重和优化器，基座可省略 |
 | `get_server_capabilities()` / `_async()` | 兼容命名空间上的同名方法；原生 `ServiceClient` 只有 async 版 |
 | `close(status, detail)` | `close()`（参数记入 `session.closing` 事件） |
 
@@ -136,7 +136,7 @@ sc.close("success", detail="training complete").result()
 再返回反向 Future；当前只接受 `[L]` 的目标 token，不支持服务器 LossHandle。
 | `retry_config` | 不接受；重试策略在 `ServiceClient(max_retries=...)` |
 | `weights_access_token` | 不接受；平台不支持跨账号读取 |
-| `create_training_client_from_state(path)` 不传 `base_model` | 不支持；本版本 `base_model` 必填 |
+| `create_training_client_from_state(path)` 不传 `base_model` | 从 checkpoint 自动推断 |
 | `get_info().model_data.model_name` | 字段形状不同；本 SDK 用 `info.model_name` |
 
 ## 行为差异
@@ -190,7 +190,7 @@ except mr.MindRecursiveError:
 5. 检查 `except tinker.*Error`，改成 `except mr.MindRecursiveError`；
 6. 检查 `isinstance` 对上游类型的判断；
 7. 检查默认值：Adam 的 `beta2` / `eps`、`train_unembed`；
-8. 检查 `create_training_client_from_state` 是否传了 `base_model`；
+8. 需要恢复优化器时使用 `create_training_client_from_state_with_optimizer`；
 9. 检查 `retry_config`、`weights_access_token` 这些本 SDK 不接受的参数；
 10. 检查训练调用是否都调用了 `.result()`。
 

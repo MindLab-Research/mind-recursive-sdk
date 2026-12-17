@@ -138,6 +138,7 @@ ServiceClient(
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
+| `create_full_trainer(base_model, *, user_metadata=None)` | `LoraTrainer` | 创建全参训练模型，支持普通 SFT 和 Jev |
 | `create_lora_trainer(base_model, rank=32, seed=None, train_mlp=True, train_attn=True, train_unembed=False, user_metadata=None, optimizer=None)` | `LoraTrainer` | 创建训练模型；`optimizer` 只接受 AdamW |
 | `create_lora_trainer_from_state(path, *, base_model, rank=None, train_mlp=None, train_attn=None, load_optimizer=None, user_metadata=None)` | `LoraTrainer` | 创建模型并加载 checkpoint |
 | `create_sampler(model_path=None, *, base_model=None, model_id=None, kind="snapshot", record_stability_info=False, deploy_base_model=None, training_model_id=None)` | `Sampler` | 创建采样客户端 |
@@ -157,8 +158,8 @@ Tinker 拼写：
 |---|---|
 | `create_lora_training_client` | `create_lora_trainer`（别名） |
 | `create_sampling_client` | `create_sampler`（薄壳，接受上游位置参数） |
-| `create_training_client_from_state` | `create_lora_trainer_from_state`（薄壳） |
-| `create_training_client_from_state_with_optimizer` | 同上，`load_optimizer=True` |
+| `create_training_client_from_state` | 从训练检查点加载全参或 LoRA 权重，基座可省略 |
+| `create_training_client_from_state_with_optimizer` | 从训练检查点恢复权重和优化器，基座可省略 |
 | `get_server_capabilities_async` | 原生 `ServiceClient` 直接提供 |
 
 兼容命名空间 `mind_recursive.tinker.ServiceClient` 额外提供同步 `get_server_capabilities()`，

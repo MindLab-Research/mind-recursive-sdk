@@ -57,6 +57,7 @@ __all__ = [
 #: ``custom`` is not a Python callback; use ``forward_backward_custom`` for one.
 LossFnType = Literal[
     "cross_entropy",
+    "jev_cross_entropy",
     "importance_sampling",
     "ppo",
     "cispo",
@@ -84,6 +85,8 @@ _NUMPY_DTYPE: dict[str, np.dtype] = {
 #: to inference from the array's numpy kind.
 _LOSS_FN_INPUT_DTYPE: dict[str, TensorDtype] = {
     "target_tokens": "int64",
+    "jev_option_positions": "int64",
+    "jev_target_probs": "float32",
     "weights": "float32",
     "advantages": "float32",
     "logprobs": "float32",
@@ -294,7 +297,10 @@ class Datum:
 
     ``loss_fn_inputs`` keys depend on ``loss_fn``. ``cross_entropy`` wants
     ``weights`` and ``target_tokens``; the policy-gradient losses additionally
-    want ``advantages`` and ``logprobs``. Values may be given as plain lists or
+    want ``advantages`` and ``logprobs``. For ``jev_cross_entropy``, one datum
+    represents one question. Pass candidate token positions in
+    ``jev_option_positions`` and the corresponding probabilities in
+    ``jev_target_probs`` in the same order. Values may be given as plain lists or
     numpy arrays; construction coerces them to :class:`TensorData`.
 
     Frozen, like Tinker's and Fireworks' datums: a training example is a value,
@@ -358,9 +364,8 @@ MINT_ADAM_CONSTRAINT = {"beta1": 0.9, "beta2": 0.999, "eps": 1e-8}
 class AdamParams:
     """Per-step Adam hyperparameters.
 
-    Defaults are the values MinT requires, so ``AdamParams(learning_rate=...)``
-    is always accepted. Overriding ``beta1``/``beta2``/``eps`` is allowed --
-    we do not silently correct them -- but the server will reject the step.
+    Defaults satisfy the LoRA FSDP2 constraints. Overrides are forwarded
+    unchanged, including full-training settings such as Jev's beta2.
     """
 
     learning_rate: float = 1e-4
@@ -371,7 +376,7 @@ class AdamParams:
     grad_clip_norm: float = 0.0
 
     def violations(self) -> dict[str, tuple[float, float]]:
-        """``{field: (given, required)}`` for each value MinT will reject."""
+        """``{field: (given, required)}`` for each LoRA FSDP2 constraint violation."""
         out: dict[str, tuple[float, float]] = {}
         for name, required in MINT_ADAM_CONSTRAINT.items():
             given = getattr(self, name)
