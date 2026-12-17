@@ -5,23 +5,23 @@ exposes: algorithms that need it need exact token ids and token-aligned
 logprobs, which a message-level chat API cannot give. Building an
 ``importance_sampling`` datum for GRPO is the case that decides this.
 
-Sampling reaches the training service through the same relay ``/train`` pass-through as
-training: the relay is a general proxy, not a sampling-specific one. The relay's
-separate hardcoded Tinker routes (whose upstream is the inference service) are deliberately
-not used here -- their field spellings differ, e.g. ``topk_sample_logprobs``
-versus the native ``topk_sampled_logprobs``.
+The sampling plane supports both future-based sampling and native token streams.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import AsyncGenerator, Generator
+from copy import deepcopy
 from typing import Any, Sequence
 
 from . import _protocol as P
 from ._errors import ConfigurationError
 from ._futures import APIFuture
-from .types import ModelInput, SampleResponse, SamplingParams, TensorData
+from ._generate import GenerateStream, generate_body
+from ._stream_scores import StreamScores
+from .types import ModelInput, SampleResponse, SampleStreamEvent, SamplingParams, TensorData
 
 __all__ = ["Sampler"]
 
@@ -40,6 +40,7 @@ class Sampler:
         *,
         service: Any,
         sampling_session_id: str,
+        fleet_model_id: str | None = None,
         base_model: str | None = None,
         model_path: str | None = None,
         kind: str = "snapshot",
@@ -47,6 +48,7 @@ class Sampler:
     ) -> None:
         self._service = service
         self._sampling_session_id = sampling_session_id
+        self._fleet_model_id = fleet_model_id
         self._base_model = base_model
         self._model_path = model_path
         self._kind = kind
@@ -71,6 +73,11 @@ class Sampler:
     @property
     def sampling_session_id(self) -> str:
         return self._sampling_session_id
+
+    @property
+    def fleet_model_id(self) -> str | None:
+        """The model bound to this sampler for native generation."""
+        return self._fleet_model_id
 
     @property
     def model_path(self) -> str | None:
@@ -162,6 +169,81 @@ class Sampler:
         if record_stability_info or self._record_stability_info:
             body["record_stability_info"] = True
         return body
+
+    def _stream_body(
+        self,
+        prompt: ModelInput | Sequence[int],
+        num_samples: int,
+        sampling_params: SamplingParams | None,
+        scores: StreamScores,
+    ) -> dict[str, Any]:
+        if not self.fleet_model_id:
+            raise ConfigurationError("streaming requires fleet_model_id; recreate the sampler")
+        if self._record_stability_info:
+            raise ConfigurationError("stability recording requires sample() or sample_async()")
+        return generate_body(self.fleet_model_id, prompt, num_samples, sampling_params, scores)
+
+    def sample_stream(
+        self,
+        prompt: ModelInput | Sequence[int],
+        num_samples: int = 1,
+        sampling_params: SamplingParams | None = None,
+        *,
+        topk_prompt_logprobs: int = 0,
+        topk_sample_logprobs: int = 0,
+        target_prompt_logprobs: TensorData | None = None,
+    ) -> Generator[SampleStreamEvent, None, None]:
+        """Stream text token IDs and aligned logprobs, with one finish per index.
+
+        Pass topk_sample_logprobs to receive topk_logprobs for each delta.
+        The first event across all sequences carries topk_prompt_logprobs
+        and target_prompt_logprobs when requested. Target IDs use the same
+        dense or CSR int64 shape [len(prompt) - 1, K] as sample(), with -1
+        for skipped cells. All three options can be combined.
+
+        Consume through normal exhaustion before training on the result. An error
+        or premature EOF raises APIError without replaying the generation. Call
+        close() if stopping early.
+        """
+        scores = StreamScores(
+            topk_prompt_logprobs, topk_sample_logprobs, deepcopy(target_prompt_logprobs)
+        )
+        body = self._stream_body(prompt, num_samples, sampling_params, scores)
+        with self._service.transport.generate(
+            self._service.config.sample_base_url, self.sampling_session_id, body
+        ) as response:
+            stream = GenerateStream(response, num_samples, scores, len(body["input_ids"]))
+            for line in response.iter_lines():
+                yield from stream.feed(line)
+                if stream.done:
+                    return
+            raise stream.error("stream ended before [DONE]")
+
+    async def sample_stream_async(
+        self,
+        prompt: ModelInput | Sequence[int],
+        num_samples: int = 1,
+        sampling_params: SamplingParams | None = None,
+        *,
+        topk_prompt_logprobs: int = 0,
+        topk_sample_logprobs: int = 0,
+        target_prompt_logprobs: TensorData | None = None,
+    ) -> AsyncGenerator[SampleStreamEvent, None]:
+        """Use async for directly. Call aclose() on early exit; see sample_stream."""
+        scores = StreamScores(
+            topk_prompt_logprobs, topk_sample_logprobs, deepcopy(target_prompt_logprobs)
+        )
+        body = self._stream_body(prompt, num_samples, sampling_params, scores)
+        async with self._service.async_transport.generate_async(
+            self._service.config.sample_base_url, self.sampling_session_id, body
+        ) as response:
+            stream = GenerateStream(response, num_samples, scores, len(body["input_ids"]))
+            async for line in response.aiter_lines():
+                for event in stream.feed(line):
+                    yield event
+                if stream.done:
+                    return
+            raise stream.error("stream ended before [DONE]")
 
     def sample(
         self,

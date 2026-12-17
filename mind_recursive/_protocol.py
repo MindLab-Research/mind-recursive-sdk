@@ -49,7 +49,7 @@ __all__ = [
     "ACCEPT_PROTO_OR_JSON",
     "parse_model_id",
     "parse_weights_path",
-    "parse_sampling_session_id",
+    "parse_sampler_binding",
     "parse_optim_step",
     "parse_load_weights",
     "parse_forward_backward_output",
@@ -180,17 +180,13 @@ def parse_weights_path(payload: dict[str, Any] | bytes) -> str:
     return CheckpointPath(_require(payload, "path", "save_weights"))
 
 
-def parse_sampling_session_id(payload: dict[str, Any] | bytes) -> str:
-    """Pull ``sampling_session_id`` out of a create_sampling_session result.
-
-    Handles both shapes: the relay-direct create returns it on the call, and
-    the service-plane create resolves a future to the same object.
-    """
-    if isinstance(payload, (bytes, bytearray)):
-        raise ConfigurationError(
-            "create_sampling_session resolved to a binary body"
-        )
-    return str(_require(payload, "sampling_session_id", "create_sampling_session"))
+def parse_sampler_binding(payload: dict[str, Any] | bytes) -> tuple[str, str | None]:
+    """Retain the Fleet model when available. Older samplers can still poll."""
+    if not isinstance(payload, dict):
+        raise ConfigurationError("invalid create_sampling_session response")
+    session = str(_require(payload, "sampling_session_id", "create_sampling_session"))
+    model = payload.get("fleet_model_id")
+    return session, model if isinstance(model, str) and model else None
 
 
 def parse_optim_step(payload: dict[str, Any] | bytes) -> dict[str, Any]:

@@ -92,7 +92,8 @@ future 以 `RequestFailedError` 结束。
 
 ## 自动分块
 
-`client/config` 返回 `fwdbwd_max_chunk_len` 和 `fwdbwd_max_chunk_bytes_count`。
+`client/config` 返回 `fwdbwd_max_chunk_len`（每块最多的样本条数）和
+`fwdbwd_max_chunk_bytes_count`（每块最多的编码字节数）。
 超过任一预算的 batch 会被 SDK 自动切成多块分别提交，再把各块的 metrics 合并：
 
 - `:sum` 直接相加；

@@ -203,6 +203,20 @@ Tinker 别名：
 由 `ServiceClient` 或 `LoraTrainer` 创建。
 
 ```python
+sample_stream(
+    prompt,
+    num_samples=1,
+    sampling_params=None,
+    *,
+    topk_prompt_logprobs=0,
+    topk_sample_logprobs=0,
+    target_prompt_logprobs=None,
+) -> Generator[SampleStreamEvent, None, None]
+```
+
+`sample_stream_async()` 参数相同，直接用 `async for` 迭代。请求的输入分数只在首个事件返回，输出 Top-K 随各序列的新增 token 返回。示例见[流式候选分数](../guide/sampler.md#流式候选分数)。
+
+```python
 sample(
     prompt,
     num_samples=1,
@@ -344,6 +358,7 @@ SamplingParams(
 | 类型 | 主要字段 |
 |---|---|
 | `ForwardBackwardOutput` | `metrics`、`loss`、`num_tokens`、`loss_fn_outputs`、`loss_fn_output_type` |
+| `SampleStreamEvent` | `type`、`index`、`offset`、`tokens`、`logprobs`、`topk_logprobs`、`topk_prompt_logprobs`、`target_prompt_logprobs`、`stop_reason`、`request_id` |
 | `SampleResponse` | `sequences`、`prompt_logprobs`、`prompt_cache_hit_tokens`、`topk_prompt_logprobs`、`target_prompt_logprobs`、`prompt_alt_tokens` |
 | `SampledSequence` | `tokens`、`logprobs`、`topk_logprobs`、`stop_reason`、`sequence_id` |
 | `TopkLogprobs` | `token_ids`、`logprobs`、`k`、`length`；方法 `row(i)`、`to_rows()` |
@@ -388,7 +403,14 @@ MindRecursiveError
 ```
 
 `APIError` 属性：`status`、`category`、`path`、`body`。
-`RequestFailedError` 属性：`error`、`category`、`request_id`。
+`RequestFailedError` 提供 `error`、`category`、`request_id` 与可选整数 `code`。旧服务未提供业务码时，`code` 为 `None`。
+
+`UserClient.deployments.create/start` 的提交拒绝抛出 `APIError`。同步和异步 `create_sampler` 的部署拒绝通过 future 抛出 `RequestFailedError`。两者均可检查 `.code`。以下两种情况都会结束本次提交，提示「当前模型暂时无法部署，请联系销售。」请在配置变更后再提交。
+
+| code | 含义 | future category |
+|---|---|---|
+| 170064 | 未登记的基座模型 | user |
+| 170065 | 当前没有匹配的启用集群 | server |
 `FutureTimeoutError` 属性：`request_id`、`timeout`、`queue_state`。
 `TrainingConfigError` 属性：`problems`（逐条问题）、`accepted_fields`（算法包接受的字段）、`package_version`；
 托管训练 `config` 与算法包 schema 不符时抛出（本地预检或服务端 code 120053）。

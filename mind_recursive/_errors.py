@@ -162,7 +162,11 @@ class RequestFailedError(MindRecursiveError):
         and lora_plus_ratio=1
     """
 
-    def __init__(self, error: str, *, category: str | None = None, request_id: str | None = None):
+    def __init__(
+        self, error: str, *, category: str | None = None,
+        request_id: str | None = None, code: int | None = None,
+    ):
+        self.code = code
         super().__init__(error)
         self.error = error
         self.category = category

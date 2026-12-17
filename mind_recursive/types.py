@@ -45,6 +45,7 @@ __all__ = [
     "PromptAltTokens",
     "SampledSequence",
     "SampleResponse",
+    "SampleStreamEvent",
     "ForwardBackwardOutput",
     "ModelInfo",
     "SupportedModel",
@@ -460,6 +461,26 @@ class SamplingParams:
 
 
 StopReason = Literal["stop", "length"]
+
+
+@dataclass
+class SampleStreamEvent:
+    """One sequence's new tokens or its end marker. Offsets exclude the prompt.
+
+    When requested, topk_logprobs aligns with this delta's tokens. The first
+    event across all sequences also carries any requested prompt scores.
+    """
+
+    type: Literal["delta", "finish"]
+    index: int
+    offset: int
+    tokens: list[int] = field(default_factory=list)
+    logprobs: list[float] = field(default_factory=list)
+    stop_reason: StopReason | None = None
+    request_id: str | None = None
+    topk_logprobs: TopkLogprobs | None = None
+    topk_prompt_logprobs: TopkLogprobs | None = None
+    target_prompt_logprobs: TensorData | None = None
 
 
 @dataclass

@@ -1,6 +1,6 @@
 [project]
 name = "mind-recursive"
-version = "0.1.7"
+version = "0.2.2"
 description = "Python SDK for the Mind Recursive platform: custom training loops, managed training, deployment and inference"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -45,12 +45,6 @@ zstd = ["zstandard>=0.22"]
 # policy), so this is a recipe extra, not a feature of the library.
 # jinja2 is not a transformers dependency but apply_chat_template needs it.
 recipes = ["transformers>=4.40", "jinja2>=3.1"]
-dev = [
-    "pytest>=8",
-    "pytest-asyncio>=0.23",
-    "transformers>=4.40",
-    "jinja2>=3.1",
-]
 
 [build-system]
 requires = ["hatchling"]
@@ -59,19 +53,6 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["mind_recursive"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["."]
-asyncio_default_fixture_loop_scope = "function"
-markers = [
-    "real_tokenizer: needs a real HF tokenizer from the local cache",
-]
-
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-
-[dependency-groups]
-dev = [
-    "protobuf>=7.36.2",
-]

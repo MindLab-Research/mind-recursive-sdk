@@ -56,6 +56,65 @@ sampler = trainer.create_sampler(kind="inflight")
 （`inflight sampling is not supported yet`）：推理平台目前只能采已部署的 checkpoint。
 on-policy RL 先用 `save_weights_and_get_sampler()`，每步存一份再采。
 
+## 流式采样
+
+用 `sample_stream()` 同步迭代，或用 `sample_stream_async()` 异步迭代。两者都接收纯文本 `ModelInput` 或 token ID 列表。SDK 使用创建 sampler 时返回的模型绑定，旧 sampler 缺少 `fleet_model_id` 时需要重新创建。
+
+```python
+from contextlib import aclosing
+from mind_recursive import SamplingParams
+
+async def rollout(sampler, prompt_ids):
+    tokens = [[], []]
+    logprobs = [[], []]
+    stream = sampler.sample_stream_async(
+        prompt_ids, num_samples=2, sampling_params=SamplingParams(max_tokens=512)
+    )
+    async with aclosing(stream):
+        async for event in stream:
+            if event.type == "delta":
+                tokens[event.index].extend(event.tokens)
+                logprobs[event.index].extend(event.logprobs)
+    return tokens, logprobs
+```
+
+多条序列可能交错返回。`delta` 只含新增 token 和对应的 logprob，`offset` 是该序列此前已生成的 token 数。每条序列有一条 `finish` 事件，`stop_reason` 为 `stop` 或 `length`。
+
+等迭代正常结束后再使用整批结果。上游报错、分数错位、缺少结束标记或断流会抛出 `APIError`，SDK 不自动重采。提前退出时用 `close()` 或 `aclose()` 释放连接。
+
+### 流式候选分数
+
+`sample_stream()` 和 `sample_stream_async()` 均接受以下三个关键字参数。可单独使用或组合使用，默认都关闭。
+
+| 参数 | 事件字段 | 返回时机 |
+|---|---|---|
+| `topk_prompt_logprobs` | `event.topk_prompt_logprobs` | 整个请求的第一个事件，覆盖所有输入位置。位置 0 没有前文，沿用 `sample()` 的占位值 |
+| `topk_sample_logprobs` | `event.topk_logprobs` | 每个 `delta`，第 i 行对应 `event.tokens[i]`，在该序列中的位置为 `event.offset + i` |
+| `target_prompt_logprobs` | `event.target_prompt_logprobs` | 整个请求的第一个事件，返回与输入张量布局相同的 float32 分数 |
+
+多条序列共享同一份输入分数，首个事件的 `index` 可能不为 0。输入和输出可选不同的 K。指定 token 打分使用形状为 `[len(prompt) - 1, K]` 的 int64 稠密或 CSR 张量，第 i 行对应输入位置 i+1。`-1` 表示跳过，对应分数填 0。后端会在每个输入位置对所有去重后的候选打分，长输入应控制不同候选的数量。
+
+```python
+from mind_recursive import SamplingParams, TensorData
+
+targets = TensorData([[10, 17], [-1, 16], [28, 105]], dtype="int64")
+for event in sampler.sample_stream(
+    [16, 10, 16, 28],
+    sampling_params=SamplingParams(max_tokens=8),
+    topk_prompt_logprobs=2,
+    topk_sample_logprobs=5,
+    target_prompt_logprobs=targets,
+):
+    if event.topk_prompt_logprobs is not None:
+        print(event.topk_prompt_logprobs.to_rows()[1:])
+    if event.target_prompt_logprobs is not None:
+        print(event.target_prompt_logprobs.tolist())
+    if event.type == "delta":
+        print(event.index, event.offset, event.tokens, event.topk_logprobs.to_rows())
+```
+
+需要多模态输入、`prompt_logprobs`、`prompt_alt_tokens_k` 或稳定性记录时，请使用 `sample()` 或 `sample_async()`。
+
 ## sample
 
 ```python

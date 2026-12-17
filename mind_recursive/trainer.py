@@ -6,9 +6,9 @@ Three details are not optional:
 **Protobuf.** ``forward_backward`` has no JSON path upstream; the body is
 protobuf and may be zstd-compressed when the server's ``client/config`` says so.
 
-**Chunking.** ``client/config`` returns ``fwdbwd_max_chunk_len`` and
-``fwdbwd_max_chunk_bytes_count``. Exceeding either earns a 413, so a batch
-larger than the budget is split and the per-chunk metrics are recombined.
+**Chunking.** ``client/config`` returns ``fwdbwd_max_chunk_len`` (datums per
+chunk) and ``fwdbwd_max_chunk_bytes_count`` (bytes per chunk). A batch larger
+than either budget is split and the per-chunk metrics are recombined.
 
 **Adam parameters.** The backend accepts exactly one set and rejects anything
 else with ``UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, eps=1e-8 and
@@ -442,29 +442,26 @@ class LoraTrainer:
             self._end_custom_loss()
 
     def _split_batch(self, batch: list[Datum]) -> list[list[Datum]]:
-        """Split a batch to respect ``fwdbwd_max_chunk_{len,bytes_count}``.
+        """Split a batch by the negotiated datum-count and byte limits.
 
         Datum size is measured by encoding it, which is exact rather than
         estimated. A single datum over the byte budget is passed through
         whole: splitting one example would change the training semantics, so
         the server's 413 is the honest outcome.
         """
-        max_len, max_bytes = self._service.client_config.chunk_budget()
+        max_datums, max_bytes = self._service.client_config.chunk_budget()
         chunks: list[list[Datum]] = []
         current: list[Datum] = []
-        current_len = 0
         current_bytes = 0
 
         for datum in batch:
             size = len(self._encode_datum_for_sizing(datum))
-            tokens = max(datum.model_input.length, 1)
-            too_many = max_len > 0 and current_len + tokens > max_len
+            too_many = max_datums > 0 and len(current) >= max_datums
             too_big = max_bytes > 0 and current_bytes + size > max_bytes
             if current and (too_many or too_big):
                 chunks.append(current)
-                current, current_len, current_bytes = [], 0, 0
+                current, current_bytes = [], 0
             current.append(datum)
-            current_len += tokens
             current_bytes += size
 
         if current:

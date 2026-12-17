@@ -707,14 +707,9 @@ class ServiceClient:
         if model_path:
             body["model_path"] = model_path
 
-        # Every sampler is created through the platform service
-        # (``/service/sample``). The inference service only opens a sampler under an
-        # session of its own; the platform service creates that session for
-        # this Service Session, keeps it alive and finishes it when the
-        # session ends. A public ``base_model`` names an already-deployed
-        # model and resolves at once; trained weights (``model_path``) are
-        # deployed first, so that future stays pending while the deployment
-        # comes up. Sampling itself (``asample``) stays relay-direct.
+        # The platform service provisions a deployment for both base and
+        # trained weights. Its future returns the sampler and the Fleet model
+        # needed by native generation. Older services only return the sampler.
         if model_path or kind == "inflight":
             # Deploying trained weights needs the base they were trained from.
             if deploy_base_model and "base_model" not in body:
@@ -726,15 +721,15 @@ class ServiceClient:
             body,
             base_url=self._config.service_sample_base_url,
         )
-        sampling_session_id = APIFuture(
+        sampling_session_id, fleet_model_id = APIFuture(
             request_id,
             self.resolver(base_url=self._config.service_base_url),
-            P.parse_sampling_session_id,
+            P.parse_sampler_binding,
         ).result()
         # Only a resolved sampler is reported, so a deployment that never came
         # up leaves no "created" claim behind it.
         event_type, summary, sampler_details = _sampler_lifecycle(
-            str(sampling_session_id),
+            sampling_session_id,
             kind=kind,
             base_model=base_model,
             model_path=model_path,
@@ -743,7 +738,8 @@ class ServiceClient:
         self._reporter.lifecycle(event_type, summary, data=sampler_details)
         return Sampler(
             service=self,
-            sampling_session_id=str(sampling_session_id),
+            sampling_session_id=sampling_session_id,
+            fleet_model_id=fleet_model_id,
             base_model=base_model,
             model_path=model_path,
             kind=kind,
@@ -1023,12 +1019,12 @@ class ServiceClient:
             body,
             base_url=self._config.service_sample_base_url,
         )
-        sampling_session_id = await self.async_resolver(
+        sampling_session_id, fleet_model_id = await self.async_resolver(
             base_url=self._config.service_base_url
-        ).resolve(request_id, timeout=None, parse=P.parse_sampling_session_id)
+        ).resolve(request_id, timeout=None, parse=P.parse_sampler_binding)
         await self._report_lifecycle_async(
             _sampler_lifecycle(
-                str(sampling_session_id),
+                sampling_session_id,
                 kind=kind,
                 base_model=base_model,
                 model_path=model_path,
@@ -1037,7 +1033,8 @@ class ServiceClient:
         )
         return Sampler(
             service=self,
-            sampling_session_id=str(sampling_session_id),
+            sampling_session_id=sampling_session_id,
+            fleet_model_id=fleet_model_id,
             base_model=base_model,
             model_path=model_path,
             kind=kind,
@@ -1229,14 +1226,16 @@ class ServiceClient:
 
         ``Accept`` offers protobuf as well as JSON because a
         ``forward_backward`` result arrives binary. The response's own
-        ``Content-Type`` decides how it is read; we never assume.
+        ``Content-Type`` decides how it is read; we never assume. Request
+        the full payload: a metadata-only size envelope contains no result
+        for the future's parser.
         """
         response = self._transport.request(
             "POST",
             path,
             base_url=base_url,
             pool="train",
-            json_body={"request_id": request_id, "allow_metadata_only": True},
+            json_body={"request_id": request_id, "allow_metadata_only": False},
             accept=P.ACCEPT_PROTO_OR_JSON,
             extra_headers=self._headers(),
             # 408 is this endpoint's normal "still pending" signal, not a
@@ -1328,7 +1327,7 @@ class ServiceClient:
             path,
             base_url=base_url,
             pool="train",
-            json_body={"request_id": request_id, "allow_metadata_only": True},
+            json_body={"request_id": request_id, "allow_metadata_only": False},
             accept=P.ACCEPT_PROTO_OR_JSON,
             extra_headers=self._headers(),
             allow_statuses=frozenset({408}),

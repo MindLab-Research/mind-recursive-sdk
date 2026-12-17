@@ -9,9 +9,7 @@ these two messages by hand. The schema is small, frozen by the server, and
 exercised on every training step, so a few hundred lines of explicit wire
 handling is cheaper than a C-extension dependency.
 
-Field numbers below are transcribed from ``tinker/proto/tinker_public_pb2``
-(tinker 0.39.0) and pinned by ``tests/test_proto_golden.py``, which asserts our
-bytes match the generated encoder when it is importable.
+Field numbers below follow ``tinker/proto/tinker_public_pb2`` (tinker 0.39.0).
 
 Wire types used here::
 

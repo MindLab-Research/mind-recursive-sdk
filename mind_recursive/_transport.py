@@ -26,6 +26,8 @@ import json
 import logging
 import random
 import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Callable, Mapping
 
 import httpx
@@ -129,11 +131,7 @@ class Transport:
 
     # -- client pools ---------------------------------------------------------
     def _client(self, pool: str, base_url: str) -> httpx.Client:
-        """Get or build the client for a pool.
-
-        ``pool`` is the isolation key -- ``"train"`` for the training hot path,
-        ``"control"`` for everything else.
-        """
+        """Keep training, sampling streams, and control calls in separate pools."""
         if self._closed:
             raise RuntimeError("transport is closed")
         key = f"{pool}:{base_url}"
@@ -270,6 +268,46 @@ class Transport:
 
         raise last_error or APIError(f"{method} {path} exhausted its retry budget", path=path)
 
+    def _generate_headers(self, sampler: str) -> dict[str, str]:
+        return {
+            **self._base_headers(),
+            "Accept": "text/event-stream",
+            "X-MR-Sampling-Session-ID": sampler,
+        }
+
+    @contextmanager
+    def _stream_errors(self, response: httpx.Response | None = None) -> Iterator[None]:
+        request_id = response.headers.get("X-Sampling-Request-ID") if response else None
+        try:
+            yield
+        except httpx.TimeoutException as exc:
+            raise APITimeoutError(
+                "generation stream timed out", path="/generate", request_id=request_id
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise APIConnectionError(
+                "generation stream failed", path="/generate", request_id=request_id
+            ) from exc
+
+    @contextmanager
+    def generate(
+        self, base_url: str, sampler: str, body: dict[str, Any]
+    ) -> Iterator[httpx.Response]:
+        # Generation is not idempotent. Bypass the transport retry loop.
+        with self._stream_errors(), self._client("sample-stream", base_url).stream(
+            "POST", "/generate", headers=self._generate_headers(sampler), json=body
+        ) as response:
+            with self._stream_errors(response):
+                if not response.is_success:
+                    response.read()
+                    raise self._generate_error(response)
+                yield response
+
+    def _generate_error(self, response: httpx.Response) -> APIError:
+        error = self._to_error(response, "POST", "/generate")
+        error.request_id = response.headers.get("X-Sampling-Request-ID")
+        return error
+
     def _to_error(self, response: httpx.Response, method: str, path: str) -> APIError:
         """Turn an error response into the right exception.
 
@@ -368,6 +406,20 @@ class AsyncTransport(Transport):
             )
             self._clients[key] = client
         return client
+
+    @asynccontextmanager
+    async def generate_async(
+        self, base_url: str, sampler: str, body: dict[str, Any]
+    ) -> AsyncIterator[httpx.Response]:
+        with self._stream_errors():
+            async with self._client("sample-stream", base_url).stream(
+                "POST", "/generate", headers=self._generate_headers(sampler), json=body
+            ) as response:
+                with self._stream_errors(response):
+                    if not response.is_success:
+                        await response.aread()
+                        raise self._generate_error(response)
+                    yield response
 
     async def request(  # type: ignore[override]
         self,

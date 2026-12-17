@@ -132,8 +132,6 @@ print(rendered.debug_spans(renderer.tokenizer))
 
 | 验证 | 状态 |
 |---|---|
-| 逻辑跑通（fake relay，真 socket） | ✅ `tests/test_recipes.py`，39 个测试 |
-| loss mask 正确（真 tokenizer） | ✅ `tests/test_recipe_renderer.py` |
 | 打真机 alpha `mock-model` | ⬜ 待跑 `00_smoke.py` |
 | 真实 SFT 收敛、权重可部署 | ⬜ |
 

@@ -52,9 +52,9 @@ class ClientConfig:
     pjwt_auth_enabled: bool = False
     credential_default_source: str = "api_key"
 
-    #: Chunking budget for forward_backward. Exceeding either limit earns a
-    #: 413 rather than a helpful message, so the client must split batches.
+    #: Maximum number of datums per forward_backward chunk.
     fwdbwd_max_chunk_len: int = 1024
+    #: Maximum encoded datum bytes per forward_backward chunk.
     fwdbwd_max_chunk_bytes_count: int = 50_000_000
     parallel_fwdbwd_chunks: bool = True
 

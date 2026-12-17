@@ -5,9 +5,6 @@ reflecting over the generated descriptors. This is the one place in the SDK
 that mirrors an upstream schema, and it is deliberately data-only: the schema
 is part of the *on-wire protocol*, which we must match regardless of whether
 we depend on upstream client code.
-
-``tests/test_proto_golden.py`` re-derives these from the generated module when
-it is importable, so drift fails the test rather than corrupting a training run.
 """
 
 from __future__ import annotations

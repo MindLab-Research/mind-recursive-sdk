@@ -59,6 +59,16 @@ def _poll_delay(attempt: int, queue_state: str | None) -> float:
     return random.uniform(_POLL_MIN, max(target, _POLL_MIN))
 
 
+def _request_failure(payload: dict[str, Any], request_id: str) -> RequestFailedError:
+    code = payload.get("code")
+    return RequestFailedError(
+        str(payload.get("error", "request failed")),
+        category=payload.get("category"),
+        request_id=request_id,
+        code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+    )
+
+
 class FutureResolver:
     """Polls ``retrieve_future`` on behalf of :class:`APIFuture`.
 
@@ -113,11 +123,7 @@ class FutureResolver:
             elif kind == "request_failed" or (
                 "error" in payload and "category" in payload
             ):
-                raise RequestFailedError(
-                    str(payload.get("error", "request failed")),
-                    category=payload.get("category"),
-                    request_id=request_id,
-                )
+                raise _request_failure(payload, request_id)
             else:
                 return parse(payload)
 
@@ -170,11 +176,7 @@ class AsyncFutureResolver:
             elif kind == "request_failed" or (
                 "error" in payload and "category" in payload
             ):
-                raise RequestFailedError(
-                    str(payload.get("error", "request failed")),
-                    category=payload.get("category"),
-                    request_id=request_id,
-                )
+                raise _request_failure(payload, request_id)
             else:
                 return parse(payload)
 
