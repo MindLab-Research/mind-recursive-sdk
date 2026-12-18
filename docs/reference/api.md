@@ -63,7 +63,7 @@ UserClient(
 | 方法 | 返回 | 说明 |
 |---|---|---|
 | `health_check()` | `bool` | training 面健康检查；不抛异常 |
-| `get_server_capabilities()` | `ServerCapabilities` | 当前提供的模型 |
+| `get_server_capabilities()` | `ServerCapabilities` | 返回全员开放和当前用户在白名单内的模型，包括训练和采样都关闭的模型。SDK 跳过 disabled=true 的联系销售项。能力字段反映配置，实际请求单独校验权限。未配置价格时 `price` 为 `None`。 |
 | `whoami()` | `Account` | 当前 key 的用户、角色与渠道 |
 | `close()` | `None` | 关闭连接 |
 
@@ -366,7 +366,8 @@ SamplingParams(
 | `PromptAltTokens` | `tokens`、`logprobs` |
 | `ModelInfo` | `model_id`、`model_name`、`is_lora`、`lora_rank`、`optimizer_config`、`model_data`、`extra` |
 | `ServerCapabilities` | `supported_models`；方法 `names()`、`find(name)` |
-| `SupportedModel` | `model_name`、`max_context_length`、`trainable`、`sampleable` |
+| `SupportedModel` | `model_name`、`max_context_length`、`trainable`、`sampleable`、`supports_full_finetuning`、`price` |
+| `ModelPrice` | `currency` 和每百万 token 的目录单价（Decimal）：`train_price`、`sample_price`、`prefill_price`、`prefill_cached_price` |
 
 ### 其它类型
 

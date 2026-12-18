@@ -35,7 +35,7 @@ from .platform import (
     _InferenceHTTP,
     _Platform,
 )
-from .types import ServerCapabilities, SupportedModel
+from .types import ServerCapabilities
 
 __all__ = ["UserClient"]
 
@@ -137,23 +137,14 @@ class UserClient:
 
     # -- queries --------------------------------------------------------------
     def get_server_capabilities(self) -> ServerCapabilities:
-        """What the backend serves right now.
+        """List public and allowlisted models, excluding contact-sales entries.
 
         The cheapest end-to-end connectivity and credential check available:
         it reaches the backend, proves the key is accepted, and creates
         nothing.
         """
         payload = self._get_json(P.PATH_CAPABILITIES)
-        models = [
-            SupportedModel(
-                model_name=item.get("model_name"),
-                max_context_length=item.get("max_context_length"),
-                trainable=item.get("trainable"),
-                sampleable=item.get("sampleable"),
-            )
-            for item in payload.get("supported_models") or []
-        ]
-        return ServerCapabilities(supported_models=models)
+        return ServerCapabilities.from_wire(payload)
 
     def whoami(self) -> Account:
         """Who this key belongs to. Does not check training admission."""
@@ -210,16 +201,7 @@ class UserClient:
     async def get_server_capabilities_async(self) -> ServerCapabilities:
         """Async twin of :meth:`get_server_capabilities`."""
         payload = await self._aget_json(P.PATH_CAPABILITIES)
-        models = [
-            SupportedModel(
-                model_name=item.get("model_name"),
-                max_context_length=item.get("max_context_length"),
-                trainable=item.get("trainable"),
-                sampleable=item.get("sampleable"),
-            )
-            for item in payload.get("supported_models") or []
-        ]
-        return ServerCapabilities(supported_models=models)
+        return ServerCapabilities.from_wire(payload)
 
     async def health_check_async(self) -> bool:
         """Async twin of :meth:`health_check`."""

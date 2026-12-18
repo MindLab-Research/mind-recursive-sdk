@@ -32,7 +32,7 @@ from ._futures import APIFuture, AsyncFutureResolver, FutureResolver
 from ._session import DEFAULT_HEARTBEAT_SECONDS, ClientConfig, Heartbeat
 from ._transport import AsyncTransport, JSON_CONTENT_TYPE, Transport
 from .reporter import Reporter
-from .types import LoraConfig, ModelInfo, SamplerKind, ServerCapabilities, SupportedModel
+from .types import LoraConfig, ModelInfo, SamplerKind, ServerCapabilities
 
 __all__ = ["ServiceClient", "SDK_VERSION"]
 
@@ -1409,16 +1409,7 @@ class ServiceClient:
             accept=JSON_CONTENT_TYPE,
         )
         payload = _json_object(response)
-        models = [
-            SupportedModel(
-                model_name=item.get("model_name"),
-                max_context_length=item.get("max_context_length"),
-                trainable=item.get("trainable"),
-                sampleable=item.get("sampleable"),
-            )
-            for item in payload.get("supported_models") or []
-        ]
-        return ServerCapabilities(supported_models=models)
+        return ServerCapabilities.from_wire(payload)
 
     async def close_async(
         self,

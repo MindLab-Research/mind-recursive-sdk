@@ -11,6 +11,7 @@ these are our classes: ``isinstance(x, tinker.Datum)`` is false.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Callable, Literal, Mapping, Sequence, TYPE_CHECKING
 
 import numpy as np
@@ -48,6 +49,7 @@ __all__ = [
     "SampleStreamEvent",
     "ForwardBackwardOutput",
     "ModelInfo",
+    "ModelPrice",
     "SupportedModel",
     "ServerCapabilities",
     "MINT_ADAM_CONSTRAINT",
@@ -653,6 +655,27 @@ class ModelInfo:
 
 
 @dataclass
+class ModelPrice:
+    """Catalog prices per million tokens, before account-specific adjustments."""
+
+    currency: str
+    train_price: Decimal
+    sample_price: Decimal
+    prefill_price: Decimal
+    prefill_cached_price: Decimal
+
+    @classmethod
+    def from_wire(cls, price: Mapping[str, Any]) -> ModelPrice:
+        return cls(
+            currency=price["currency"],
+            train_price=Decimal(str(price["train_price"])),
+            sample_price=Decimal(str(price["sample_price"])),
+            prefill_price=Decimal(str(price["prefill_price"])),
+            prefill_cached_price=Decimal(str(price["prefill_cached_price"])),
+        )
+
+
+@dataclass
 class SupportedModel:
     """One entry from ``get_server_capabilities``."""
 
@@ -660,6 +683,8 @@ class SupportedModel:
     max_context_length: int | None = None
     trainable: bool | None = None
     sampleable: bool | None = None
+    supports_full_finetuning: bool | None = None
+    price: ModelPrice | None = None
 
 
 @dataclass
@@ -667,6 +692,21 @@ class ServerCapabilities:
     """What the backend currently serves."""
 
     supported_models: list[SupportedModel] = field(default_factory=list)
+
+    @classmethod
+    def from_wire(cls, payload: Mapping[str, Any]) -> ServerCapabilities:
+        return cls(supported_models=[
+            SupportedModel(
+                model_name=item.get("model_name"),
+                max_context_length=item.get("max_context_length") or None,
+                trainable=item.get("trainable"),
+                sampleable=item.get("sampleable"),
+                supports_full_finetuning=item.get("supports_full_finetuning"),
+                price=ModelPrice.from_wire(item["price"]) if item.get("price") is not None else None,
+            )
+            for item in payload.get("supported_models") or []
+            if not item.get("disabled", False)
+        ])
 
     def names(self) -> list[str]:
         return [m.model_name for m in self.supported_models if m.model_name]

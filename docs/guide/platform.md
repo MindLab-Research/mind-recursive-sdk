@@ -264,11 +264,16 @@ for chunk in uc.chat.completions.create(model=m, messages=msgs, stream=True):
 推理请求从不重试，也不跟随重定向：响应丢失时生成可能已经计费，重放会再算一次。错误按
 HTTP 状态映射成同样的异常类，`err.request_id` 是服务端的请求 id。
 
-暂不提供的格式：
+这个 SDK 的推理接口目前只封装了 `uc.chat.completions.create`，没有封装
+`messages.create`、`completions.create` 或 `responses.create`。
 
-- Anthropic 格式（`messages.create`）：服务端暂不支持部署模型走 `/v1/messages`，支持后再加。
-- OpenAI 纯文本补全（`completions.create`）和 Responses API（`responses.create`）：服务端
-  暂无 `/v1/completions` 和 `/v1/responses`。
+使用受管部署时，如果 Relay 已启用对应端点，可参照部署详情页的示例直接发送 HTTP 请求。
+沿用同一个有部署访问权限的 API Key，`model` 填已注册的 `public_model_id`。
+
+- Anthropic Messages 使用 `POST /v1/messages`，计数使用 `POST /v1/messages/count_tokens`。
+  两者共用开关，示例请求头包括 `x-api-key` 和 `anthropic-version`。
+- 原生续写使用 `POST /v1/completions`，请求头使用 `Authorization: Bearer <API_KEY>`。
+  需要上游支持原生续写。Tinker 仅接受单段文本，不支持 token ID 数组或 `logprobs`。
 
 ## 列表与分页
 

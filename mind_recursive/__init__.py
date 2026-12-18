@@ -118,6 +118,7 @@ from .types import (
     TopkLogprobs,
     SamplingParams,
     ServerCapabilities,
+    ModelPrice,
     SupportedModel,
     TensorData,
 )
@@ -162,6 +163,7 @@ __all__ = [
     "TopkLogprobs",
     "SamplingParams",
     "ServerCapabilities",
+    "ModelPrice",
     "SupportedModel",
     "TensorData",
     # platform resources (UserClient namespaces)

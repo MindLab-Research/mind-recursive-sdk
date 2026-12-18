@@ -88,7 +88,7 @@ from ._futures import APIFuture
 from .service import ServiceClient as _ServiceClient, _json_object
 from .trainer import LoraTrainer as TrainingClient
 from .sampler import Sampler as SamplingClient
-from .types import ServerCapabilities, SupportedModel
+from .types import ServerCapabilities
 
 
 from . import types
@@ -106,18 +106,6 @@ from .types import (
 )
 
 
-def _parse_capabilities(payload: dict) -> ServerCapabilities:
-    return ServerCapabilities(
-        supported_models=[
-            SupportedModel(
-                model_name=item.get("model_name"),
-                max_context_length=item.get("max_context_length"),
-                trainable=item.get("trainable"),
-                sampleable=item.get("sampleable"),
-            )
-            for item in payload.get("supported_models") or []
-        ]
-    )
 class ServiceClient(_ServiceClient):
     """Native client plus the Tinker-only capability reads.
 
@@ -137,7 +125,7 @@ class ServiceClient(_ServiceClient):
             extra_headers=self._headers(),
             accept=JSON_CONTENT_TYPE,
         )
-        return _parse_capabilities(_json_object(response))
+        return ServerCapabilities.from_wire(_json_object(response))
 
     async def get_server_capabilities_async(self):
         """Tinker's ``ServiceClient.get_server_capabilities_async``."""
@@ -151,7 +139,7 @@ class ServiceClient(_ServiceClient):
             extra_headers=self._headers(),
             accept=JSON_CONTENT_TYPE,
         )
-        return _parse_capabilities(_json_object(response))
+        return ServerCapabilities.from_wire(_json_object(response))
 
 
 __all__ = [
