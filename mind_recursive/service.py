@@ -114,7 +114,95 @@ def _closing_lifecycle(
     return "session.closing", f"session closing{note}", data
 
 
-class ServiceClient:
+class CheckpointClient:
+    """Checkpoint creation shared by service sessions and managed training transports."""
+
+    def require_session(self) -> str:
+        raise NotImplementedError
+
+    def next_model_seq(self) -> int:
+        raise NotImplementedError
+
+    def _create_trainer(self, path: str, body: dict[str, Any]) -> Any:
+        raise NotImplementedError
+
+    def create_training_client_from_state(
+        self,
+        path: str,
+        base_model: str | None = None,
+        user_metadata: dict[str, str] | None = None,
+        weights_access_token: str | None = None,
+        optimizer: Any | None = None,
+    ) -> Any:
+        """Initialize a new full or LoRA trainer from checkpoint weights only.
+
+        The checkpoint supplies the model and training mode. MinT checks compatibility
+        when a target ``base_model`` is supplied. Use a ``save_state`` path, not a sampler export.
+        """
+        body = self._checkpoint_request(
+            path, base_model, user_metadata, weights_access_token, optimizer, load_optimizer=False
+        )
+        return self._create_trainer(P.PATH_LOAD_WEIGHTS, body)
+
+    def create_training_client_from_state_with_optimizer(
+        self,
+        path: str,
+        base_model: str | None = None,
+        user_metadata: dict[str, str] | None = None,
+        weights_access_token: str | None = None,
+    ) -> Any:
+        """Resume a full or LoRA trainer with the saved optimizer state.
+
+        For Jev, use the same number of training ranks as when saving.
+        """
+        body = self._checkpoint_request(
+            path, base_model, user_metadata, weights_access_token, None, load_optimizer=True
+        )
+        return self._create_trainer(P.PATH_LOAD_WEIGHTS, body)
+
+    def _checkpoint_request(
+        self,
+        path: str,
+        base_model: str | None,
+        user_metadata: dict[str, str] | None,
+        weights_access_token: str | None,
+        optimizer: Any | None,
+        *,
+        load_optimizer: bool,
+    ) -> dict[str, Any]:
+        if not isinstance(path, str) or not path.strip():
+            raise ConfigurationError("path must be a non-empty checkpoint path")
+        if base_model is not None and (not isinstance(base_model, str) or not base_model.strip()):
+            raise ConfigurationError("base_model must be a non-empty string")
+        if weights_access_token is not None:
+            raise ConfigurationError(
+                "weights_access_token is not supported by this relay"
+            )
+        if optimizer is not None:
+            opt_type = (
+                optimizer.get("type")
+                if isinstance(optimizer, Mapping)
+                else getattr(optimizer, "type", None)
+            )
+            if opt_type not in (None, "adamw"):
+                raise ConfigurationError(
+                    f"only the AdamW optimizer is supported, got {opt_type!r}"
+                )
+        body: dict[str, Any] = {
+            "type": "load_weights",
+            "session_id": self.require_session(),
+            "model_seq_id": self.next_model_seq(),
+            "path": path,
+            "optimizer": load_optimizer,
+        }
+        if base_model is not None:
+            body["base_model"] = base_model
+        if user_metadata:
+            body["user_metadata"] = dict(user_metadata)
+        return body
+
+
+class ServiceClient(CheckpointClient):
     """One training session on the Mind Recursive platform, opened on construction.
 
     Trainers, samplers and the reporter are all created from here and none
@@ -576,81 +664,6 @@ class ServiceClient:
             else None
         )
         return self._create_trainer(P.PATH_CREATE_MODEL_FROM_STATE, body, config)
-
-    def create_training_client_from_state(
-        self,
-        path: str,
-        base_model: str | None = None,
-        user_metadata: dict[str, str] | None = None,
-        weights_access_token: str | None = None,
-        optimizer: Any | None = None,
-    ) -> Any:
-        """Initialize a new full or LoRA trainer from checkpoint weights only.
-
-        The checkpoint supplies the model and training mode. An explicit
-        ``base_model`` must match. Use a ``save_state`` path, not a sampler export.
-        """
-        body = self._checkpoint_request(
-            path, base_model, user_metadata, weights_access_token, optimizer, load_optimizer=False
-        )
-        return self._create_trainer(P.PATH_LOAD_WEIGHTS, body)
-
-    def create_training_client_from_state_with_optimizer(
-        self,
-        path: str,
-        base_model: str | None = None,
-        user_metadata: dict[str, str] | None = None,
-        weights_access_token: str | None = None,
-    ) -> Any:
-        """Resume a full or LoRA trainer with the saved optimizer state.
-
-        For Jev, use the same number of training ranks as when saving.
-        """
-        body = self._checkpoint_request(
-            path, base_model, user_metadata, weights_access_token, None, load_optimizer=True
-        )
-        return self._create_trainer(P.PATH_LOAD_WEIGHTS, body)
-
-    def _checkpoint_request(
-        self,
-        path: str,
-        base_model: str | None,
-        user_metadata: dict[str, str] | None,
-        weights_access_token: str | None,
-        optimizer: Any | None,
-        *,
-        load_optimizer: bool,
-    ) -> dict[str, Any]:
-        if not isinstance(path, str) or not path.strip():
-            raise ConfigurationError("path must be a non-empty checkpoint path")
-        if base_model is not None and (not isinstance(base_model, str) or not base_model.strip()):
-            raise ConfigurationError("base_model must be a non-empty string")
-        if weights_access_token is not None:
-            raise ConfigurationError(
-                "weights_access_token is not supported by this relay"
-            )
-        if optimizer is not None:
-            opt_type = (
-                optimizer.get("type")
-                if isinstance(optimizer, Mapping)
-                else getattr(optimizer, "type", None)
-            )
-            if opt_type not in (None, "adamw"):
-                raise ConfigurationError(
-                    f"only the AdamW optimizer is supported, got {opt_type!r}"
-                )
-        body: dict[str, Any] = {
-            "type": "load_weights",
-            "session_id": self.require_session(),
-            "model_seq_id": self.next_model_seq(),
-            "path": path,
-            "optimizer": load_optimizer,
-        }
-        if base_model is not None:
-            body["base_model"] = base_model
-        if user_metadata:
-            body["user_metadata"] = dict(user_metadata)
-        return body
 
     def _trainer_handle(
         self,

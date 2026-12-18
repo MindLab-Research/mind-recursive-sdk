@@ -24,7 +24,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
+import secrets
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -54,6 +56,26 @@ _RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 507, 509})
 
 _BACKOFF_BASE = 0.5
 _BACKOFF_CAP = 30.0
+
+
+def _new_traceparent() -> str:
+    """生成标准 W3C traceparent（版本 00，sampled=01），不引入客户端 OTel Exporter。"""
+    return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
+
+
+def _ensure_trace_headers(headers: dict[str, str]) -> str:
+    """为单次逻辑请求补齐 W3C traceparent（保留调用方已有值）与可选 execution_id。"""
+    existing = next(
+        (v for k, v in headers.items() if k.lower() == "traceparent" and v.strip()),
+        None,
+    )
+    if existing is None:
+        existing = _new_traceparent()
+        headers["traceparent"] = existing
+    execution_id = os.environ.get("MINTRACKER_EXECUTION_ID", "").strip()
+    if execution_id and not any(k.lower() == "x-mint-execution-id" for k in headers):
+        headers["X-Mint-Execution-Id"] = execution_id
+    return existing
 
 
 def _backoff_delay(attempt: int, retry_after: float | None = None) -> float:
@@ -206,6 +228,7 @@ class Transport:
             body = None
         if extra_headers:
             headers.update(extra_headers)
+        _ensure_trace_headers(headers)
 
         budget = self._config.max_retries if max_retries is None else max_retries
         client = self._client(pool, base_url)
@@ -455,6 +478,7 @@ class AsyncTransport(Transport):
             body = None
         if extra_headers:
             headers.update(extra_headers)
+        _ensure_trace_headers(headers)
 
         budget = self._config.max_retries if max_retries is None else max_retries
         client = self._client(pool, base_url)
