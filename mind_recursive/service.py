@@ -24,9 +24,12 @@ import logging
 import threading
 from typing import Any, Mapping
 
+import httpx
+
 from . import _protocol as P
 from ._config import Config, build_config, web_session_url
 from ._console import emit
+from ._diagnostics import annotate
 from ._errors import ConfigurationError, GoneError, SessionClosedError
 from ._futures import APIFuture, AsyncFutureResolver, FutureResolver
 from ._session import DEFAULT_HEARTBEAT_SECONDS, ClientConfig, Heartbeat
@@ -1236,7 +1239,7 @@ class ServiceClient(CheckpointClient):
 
     def _poll_future(
         self, request_id: str, *, base_url: str, path: str
-    ) -> dict[str, Any] | bytes:
+    ) -> httpx.Response:
         """One ``retrieve_future`` round trip.
 
         ``Accept`` offers protobuf as well as JSON because a
@@ -1245,7 +1248,7 @@ class ServiceClient(CheckpointClient):
         the full payload: a metadata-only size envelope contains no result
         for the future's parser.
         """
-        response = self._transport.request(
+        return self._transport.request(
             "POST",
             path,
             base_url=base_url,
@@ -1257,10 +1260,6 @@ class ServiceClient(CheckpointClient):
             # retryable failure; the resolver consumes the try_again body.
             allow_statuses=frozenset({408}),
         )
-        content_type = (response.headers.get("Content-Type") or "").lower()
-        if "protobuf" in content_type or "octet-stream" in content_type:
-            return response.content
-        return response.json()
 
     # -- async transport -------------------------------------------------------
     @property
@@ -1336,8 +1335,8 @@ class ServiceClient(CheckpointClient):
 
     async def _apoll_future(
         self, request_id: str, *, base_url: str, path: str
-    ) -> dict[str, Any] | bytes:
-        response = await self.async_transport.request(
+    ) -> httpx.Response:
+        return await self.async_transport.request(
             "POST",
             path,
             base_url=base_url,
@@ -1347,10 +1346,6 @@ class ServiceClient(CheckpointClient):
             extra_headers=self._headers(),
             allow_statuses=frozenset({408}),
         )
-        content_type = (response.headers.get("Content-Type") or "").lower()
-        if "protobuf" in content_type or "octet-stream" in content_type:
-            return response.content
-        return response.json()
 
     async def _apost_json(
         self,
@@ -1764,14 +1759,17 @@ class _CompletedFuture:
         return True
 
 
-def _json_object(response: Any) -> dict[str, Any]:
+def _json_object(response: httpx.Response) -> dict[str, Any]:
     """Read a JSON object body, or ``{}`` for an empty one."""
-    raw = response.content
-    if not raw:
-        return {}
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise ConfigurationError(
-            f"expected a JSON object from {response.request.url}, got {type(payload).__name__}"
-        )
-    return payload
+    try:
+        if not response.content:
+            return {}
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ConfigurationError(
+                f"expected a JSON object from {response.request.url}, got {type(payload).__name__}"
+            )
+        return payload
+    except (ConfigurationError, ValueError) as error:
+        annotate(error, response)
+        raise

@@ -35,6 +35,7 @@ from typing import Any, Callable, Mapping
 import httpx
 
 from ._config import Config
+from ._diagnostics import annotate, training_request
 from ._errors import (
     APIConnectionError,
     APIError,
@@ -230,6 +231,8 @@ class Transport:
             headers.update(extra_headers)
         _ensure_trace_headers(headers)
 
+        log_path, training = training_request(self._config, base_url, path)
+        future = json_body.get("request_id") if path == "/retrieve_future" and isinstance(json_body, dict) else None
         budget = self._config.max_retries if max_retries is None else max_retries
         client = self._client(pool, base_url)
         request_timeout = (
@@ -252,12 +255,22 @@ class Transport:
             except httpx.TimeoutException as exc:
                 last_error = APITimeoutError(f"{method} {path} timed out", path=path)
                 if attempt >= budget:
+                    if training or future is not None:
+                        annotate(
+                            last_error, None, base=base_url, path=log_path,
+                            headers=headers, future=future,
+                        )
                     raise last_error from exc
             except httpx.HTTPError as exc:
                 last_error = APIConnectionError(
                     f"{method} {path} failed to reach the relay: {exc}", path=path
                 )
                 if attempt >= budget:
+                    if training or future is not None:
+                        annotate(
+                            last_error, None, base=base_url, path=log_path,
+                            headers=headers, future=future,
+                        )
                     raise last_error from exc
             else:
                 if response.status_code < 400 or (
@@ -269,21 +282,24 @@ class Transport:
                     delay = _backoff_delay(attempt, retry_after)
                     log.debug(
                         "retrying %s %s after status %s in %.2fs (attempt %d/%d)",
-                        method, path, response.status_code, delay, attempt + 1, budget,
+                        method, log_path, response.status_code, delay, attempt + 1, budget,
                     )
                     self._notify_retry(
-                        method, path, attempt + 1, budget,
+                        method, log_path, attempt + 1, budget,
                         f"HTTP {response.status_code}", delay,
                     )
                     response.close()
                     time.sleep(delay)
                     continue
-                raise self._to_error(response, method, path)
+                error = self._to_error(response, method, path)
+                if training or future is not None:
+                    annotate(error, response, path=log_path, future=future)
+                raise error
 
             # Transport fault with budget remaining.
             delay = _backoff_delay(attempt)
             self._notify_retry(
-                method, path, attempt + 1, budget,
+                method, log_path, attempt + 1, budget,
                 type(last_error).__name__ if last_error else "transport error",
                 delay,
             )
@@ -292,11 +308,13 @@ class Transport:
         raise last_error or APIError(f"{method} {path} exhausted its retry budget", path=path)
 
     def _generate_headers(self, sampler: str) -> dict[str, str]:
-        return {
+        headers = {
             **self._base_headers(),
             "Accept": "text/event-stream",
             "X-MR-Sampling-Session-ID": sampler,
         }
+        _ensure_trace_headers(headers)
+        return headers
 
     @contextmanager
     def _stream_errors(self, response: httpx.Response | None = None) -> Iterator[None]:
@@ -329,6 +347,7 @@ class Transport:
     def _generate_error(self, response: httpx.Response) -> APIError:
         error = self._to_error(response, "POST", "/generate")
         error.request_id = response.headers.get("X-Sampling-Request-ID")
+        annotate(error, response, path="/generate")
         return error
 
     def _to_error(self, response: httpx.Response, method: str, path: str) -> APIError:
@@ -353,6 +372,8 @@ class Transport:
         if isinstance(payload, dict):
             for key in ("error", "message", "detail"):
                 value = payload.get(key)
+                if isinstance(value, dict):
+                    value = value.get("message")
                 if isinstance(value, str) and value.strip():
                     message = value.strip()
                     break
@@ -480,6 +501,8 @@ class AsyncTransport(Transport):
             headers.update(extra_headers)
         _ensure_trace_headers(headers)
 
+        log_path, training = training_request(self._config, base_url, path)
+        future = json_body.get("request_id") if path == "/retrieve_future" and isinstance(json_body, dict) else None
         budget = self._config.max_retries if max_retries is None else max_retries
         client = self._client(pool, base_url)
         request_timeout = (
@@ -502,12 +525,22 @@ class AsyncTransport(Transport):
             except httpx.TimeoutException as exc:
                 last_error = APITimeoutError(f"{method} {path} timed out", path=path)
                 if attempt >= budget:
+                    if training or future is not None:
+                        annotate(
+                            last_error, None, base=base_url, path=log_path,
+                            headers=headers, future=future,
+                        )
                     raise last_error from exc
             except httpx.HTTPError as exc:
                 last_error = APIConnectionError(
                     f"{method} {path} failed to reach the relay: {exc}", path=path
                 )
                 if attempt >= budget:
+                    if training or future is not None:
+                        annotate(
+                            last_error, None, base=base_url, path=log_path,
+                            headers=headers, future=future,
+                        )
                     raise last_error from exc
             else:
                 if response.status_code < 400 or (
@@ -519,20 +552,23 @@ class AsyncTransport(Transport):
                     delay = _backoff_delay(attempt, retry_after)
                     log.debug(
                         "retrying %s %s after status %s in %.2fs (attempt %d/%d)",
-                        method, path, response.status_code, delay, attempt + 1, budget,
+                        method, log_path, response.status_code, delay, attempt + 1, budget,
                     )
                     self._notify_retry(
-                        method, path, attempt + 1, budget,
+                        method, log_path, attempt + 1, budget,
                         f"HTTP {response.status_code}", delay,
                     )
                     await response.aclose()
                     await asyncio.sleep(delay)
                     continue
-                raise self._to_error(response, method, path)
+                error = self._to_error(response, method, path)
+                if training or future is not None:
+                    annotate(error, response, path=log_path, future=future)
+                raise error
 
             delay = _backoff_delay(attempt)
             self._notify_retry(
-                method, path, attempt + 1, budget,
+                method, log_path, attempt + 1, budget,
                 type(last_error).__name__ if last_error else "transport error",
                 delay,
             )

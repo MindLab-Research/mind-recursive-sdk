@@ -76,7 +76,16 @@ except RequestFailedError as exc:
     # server UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, ...
 ```
 
-`RequestFailedError` 携带服务端原文、`category` 和 `request_id`。
+`RequestFailedError` 携带服务端原文、`category` 和 `request_id`。这里的 `request_id` 是用于轮询的异步任务号。
+
+## 训练请求排障
+
+训练接口抛出的 `MindRecursiveError` 保留原始错误文案，并在末尾附带诊断信息（`site`、UTC `timestamp`、`operation`、`status`，轮询场景还会包含 `future_id` 和请求号）；非 SDK 异常通过 `Exception.__notes__` 附加同一摘要。摘要最多展示一个请求号，按以下顺序选择：
+
+1. `gateway_request_id`：定位最后一次到达网关的请求。每次传输重试都有独立的网关号；网络超时未收到响应时，SDK 不会沿用前一次响应的网关号。
+2. `trace_id`：没有可用网关号（如超时或连接中断）时展示本地发送的 W3C `traceparent` 中的 `trace_id`，用于串联同一次调用的多次重试。
+
+程序也可直接读取异常上的 `gateway_request_id`、`trace_id`、`future_id` 等属性；其中 `future_id` 标识轮询对应的异步任务号（既有的 `RequestFailedError.request_id` 与 `FutureTimeoutError.request_id` 保持向后兼容）。
 
 ## 常见错误
 

@@ -40,6 +40,20 @@ __all__ = [
 class MindRecursiveError(Exception):
     """Base class for everything this SDK raises."""
 
+    gateway_request_id: str | None = None
+    future_id: str | None = None
+    trace_id: str | None = None
+    site: str | None = None
+    timestamp: str | None = None
+    operation: str | None = None
+    diagnostic_details: str | None = None
+
+    def __str__(self) -> str:
+        base = super().__str__()
+        if self.diagnostic_details:
+            return f"{base} ({self.diagnostic_details})"
+        return base
+
 
 class ConfigurationError(MindRecursiveError):
     """Bad or missing local configuration -- no request was attempted."""
@@ -84,6 +98,8 @@ class APIError(MindRecursiveError):
             bits.append(f"path={self.path}")
         if self.category:
             bits.append(f"category={self.category}")
+        if self.diagnostic_details:
+            bits.append(f"({self.diagnostic_details})")
         return " ".join(bits)
 
 
@@ -175,7 +191,8 @@ class RequestFailedError(MindRecursiveError):
     def __str__(self) -> str:
         prefix = f"[{self.category}] " if self.category else ""
         suffix = f" (request_id={self.request_id})" if self.request_id else ""
-        return f"{prefix}{self.error}{suffix}"
+        details = f" ({self.diagnostic_details})" if self.diagnostic_details else ""
+        return f"{prefix}{self.error}{suffix}{details}"
 
 
 class FutureTimeoutError(MindRecursiveError):
