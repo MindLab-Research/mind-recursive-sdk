@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import warnings
 from typing import Any, Mapping
 
 import httpx
@@ -54,9 +55,6 @@ def _trainer_lifecycle(
     """Build the lifecycle event for a resolved trainer create."""
     state_path = body.get("state_path")
     load_optimizer = body.get("load_optimizer")
-    if body["type"] == "load_weights":
-        state_path = body["path"]
-        load_optimizer = body["optimizer"]
     details: dict[str, Any] = {
         "model_id": model_id,
         "base_model": body.get("base_model"),
@@ -117,6 +115,14 @@ def _closing_lifecycle(
     return "session.closing", f"session closing{note}", data
 
 
+def _warn_checkpoint_api_change(method: str) -> None:
+    warnings.warn(
+        f"{method} will be removed in 0.4.0. Switch to create_trainer_from_state.",
+        FutureWarning,
+        stacklevel=3,
+    )
+
+
 class CheckpointClient:
     """Checkpoint creation shared by service sessions and managed training transports."""
 
@@ -126,8 +132,36 @@ class CheckpointClient:
     def next_model_seq(self) -> int:
         raise NotImplementedError
 
-    def _create_trainer(self, path: str, body: dict[str, Any]) -> Any:
+    def _create_trainer(
+        self, path: str, body: dict[str, Any], config: LoraConfig | None = None, *, lora_only: bool = False
+    ) -> Any:
         raise NotImplementedError
+
+    def create_trainer_from_state(
+        self,
+        path: str,
+        *,
+        base_model: str | None = None,
+        load_optimizer: bool | None = False,
+        lora_config: Mapping[str, Any] | LoraConfig | None = None,
+        user_metadata: dict[str, Any] | None = None,
+        weights_access_token: str | None = None,
+        optimizer: Any | None = None,
+    ) -> Any:
+        """Create a new trainer from a save_state checkpoint.
+
+        Omit base_model and lora_config to inherit the model and training mode.
+        For LoRA, pass a mapping of rank, train_mlp and/or train_attn.
+        By default only weights are loaded. True restores the saved optimizer,
+        and None delegates to the server default for legacy LoRA calls.
+        """
+        body, config = self._checkpoint_request(
+            path, base_model, user_metadata, weights_access_token, optimizer,
+            load_optimizer=load_optimizer, lora_config=lora_config,
+        )
+        return self._create_trainer(
+            P.PATH_CREATE_MODEL_FROM_STATE, body, config, lora_only=lora_config is not None
+        )
 
     def create_training_client_from_state(
         self,
@@ -139,13 +173,16 @@ class CheckpointClient:
     ) -> Any:
         """Initialize a new full or LoRA trainer from checkpoint weights only.
 
+        Use create_trainer_from_state. This method will be removed in 0.4.0.
+
         The checkpoint supplies the model and training mode. MinT checks compatibility
         when a target ``base_model`` is supplied. Use a ``save_state`` path, not a sampler export.
         """
-        body = self._checkpoint_request(
-            path, base_model, user_metadata, weights_access_token, optimizer, load_optimizer=False
+        _warn_checkpoint_api_change("create_training_client_from_state")
+        return self.create_trainer_from_state(
+            path, base_model=base_model, user_metadata=user_metadata,
+            weights_access_token=weights_access_token, optimizer=optimizer,
         )
-        return self._create_trainer(P.PATH_LOAD_WEIGHTS, body)
 
     def create_training_client_from_state_with_optimizer(
         self,
@@ -156,12 +193,15 @@ class CheckpointClient:
     ) -> Any:
         """Resume a full or LoRA trainer with the saved optimizer state.
 
+        Use create_trainer_from_state. This method will be removed in 0.4.0.
+
         For Jev, use the same number of training ranks as when saving.
         """
-        body = self._checkpoint_request(
-            path, base_model, user_metadata, weights_access_token, None, load_optimizer=True
+        _warn_checkpoint_api_change("create_training_client_from_state_with_optimizer")
+        return self.create_trainer_from_state(
+            path, base_model=base_model, user_metadata=user_metadata,
+            weights_access_token=weights_access_token, load_optimizer=True,
         )
-        return self._create_trainer(P.PATH_LOAD_WEIGHTS, body)
 
     def _checkpoint_request(
         self,
@@ -171,8 +211,9 @@ class CheckpointClient:
         weights_access_token: str | None,
         optimizer: Any | None,
         *,
-        load_optimizer: bool,
-    ) -> dict[str, Any]:
+        load_optimizer: bool | None,
+        lora_config: Mapping[str, Any] | LoraConfig | None,
+    ) -> tuple[dict[str, Any], LoraConfig | None]:
         if not isinstance(path, str) or not path.strip():
             raise ConfigurationError("path must be a non-empty checkpoint path")
         if base_model is not None and (not isinstance(base_model, str) or not base_model.strip()):
@@ -191,18 +232,65 @@ class CheckpointClient:
                 raise ConfigurationError(
                     f"only the AdamW optimizer is supported, got {opt_type!r}"
                 )
+        if isinstance(lora_config, LoraConfig):
+            if lora_config.seed is not None or lora_config.train_unembed:
+                raise ConfigurationError("checkpoint restore does not support seed or train_unembed")
+            lora_config = {
+                "rank": lora_config.rank,
+                "train_mlp": lora_config.train_mlp,
+                "train_attn": lora_config.train_attn,
+            }
+        if lora_config is None:
+            lora_config = {}
+        if not isinstance(lora_config, Mapping) or set(lora_config) - {"rank", "train_mlp", "train_attn"}:
+            raise ConfigurationError("lora_config must specify only rank, train_mlp and train_attn")
+        rank = lora_config.get("rank")
+        train_mlp = lora_config.get("train_mlp")
+        train_attn = lora_config.get("train_attn")
+        if rank is not None and (
+            isinstance(rank, bool) or not isinstance(rank, int) or rank <= 0
+        ):
+            raise ConfigurationError(
+                f"rank must be a positive integer or None, got {rank!r}"
+            )
+        for name, value in (
+            ("train_mlp", train_mlp),
+            ("train_attn", train_attn),
+            ("load_optimizer", load_optimizer),
+        ):
+            if value is not None and not isinstance(value, bool):
+                raise ConfigurationError(f"{name} must be a bool or None, got {value!r}")
+
+        # Only what the caller actually asked for goes on the wire; an absent
+        # key is how this API says "let the artifact decide".
+        lora: dict[str, Any] = {}
+        if rank is not None:
+            lora["rank"] = rank
+        if train_mlp is not None:
+            lora["train_mlp"] = train_mlp
+        if train_attn is not None:
+            lora["train_attn"] = train_attn
+
         body: dict[str, Any] = {
-            "type": "load_weights",
+            "type": "create_model_from_state",
             "session_id": self.require_session(),
             "model_seq_id": self.next_model_seq(),
-            "path": path,
-            "optimizer": load_optimizer,
+            "state_path": path,
         }
+        if load_optimizer is not None:
+            body["load_optimizer"] = load_optimizer
         if base_model is not None:
             body["base_model"] = base_model
         if user_metadata:
             body["user_metadata"] = dict(user_metadata)
-        return body
+        if lora:
+            body["lora_config"] = lora
+        config = (
+            LoraConfig(rank=rank, train_mlp=train_mlp, train_attn=train_attn)
+            if rank is not None and train_mlp is not None and train_attn is not None
+            else None
+        )
+        return body, config
 
 
 class ServiceClient(CheckpointClient):
@@ -577,7 +665,7 @@ class ServiceClient(CheckpointClient):
         self,
         path: str,
         *,
-        base_model: str,
+        base_model: str | None = None,
         rank: int | None = None,
         train_mlp: bool | None = None,
         train_attn: bool | None = None,
@@ -585,6 +673,8 @@ class ServiceClient(CheckpointClient):
         user_metadata: dict[str, Any] | None = None,
     ) -> Any:
         """Create a LoRA training client from a saved training state.
+
+        Use create_trainer_from_state. This method will be removed in 0.4.0.
 
         One submission does what ``create_lora_trainer`` + ``load_weights``
         does in two: the server creates the model and loads the checkpoint
@@ -596,8 +686,7 @@ class ServiceClient(CheckpointClient):
                 ``save_state`` (``mint://.../checkpoints/...``).
                 Weights-only sampler exports (``adapters/...``) are not
                 training states; the server rejects them.
-            base_model: which served model to train. Use the generic checkpoint
-                methods to inherit the base model automatically.
+            base_model: optional target model. Omit to inherit the checkpoint base.
             rank / train_mlp / train_attn: leave ``None`` to use what the
                 checkpoint was saved with. Only the values you pass are sent;
                 the rest are the server's to resolve.
@@ -619,58 +708,12 @@ class ServiceClient(CheckpointClient):
             structure; only the report is blank. Pass ``rank`` explicitly if
             you need either field to be meaningful.
         """
-        if not isinstance(path, str) or not path:
-            raise ConfigurationError(
-                "create_lora_trainer_from_state requires a non-empty checkpoint path"
-            )
-        if not isinstance(base_model, str) or not base_model:
-            raise ConfigurationError(
-                "create_lora_trainer_from_state requires a non-empty base_model"
-            )
-        if rank is not None and (
-            isinstance(rank, bool) or not isinstance(rank, int) or rank <= 0
-        ):
-            raise ConfigurationError(
-                f"rank must be a positive integer or None, got {rank!r}"
-            )
-        for name, value in (
-            ("train_mlp", train_mlp),
-            ("train_attn", train_attn),
-            ("load_optimizer", load_optimizer),
-        ):
-            if value is not None and not isinstance(value, bool):
-                raise ConfigurationError(f"{name} must be a bool or None, got {value!r}")
-
-        # Only what the caller actually asked for goes on the wire; an absent
-        # key is how this API says "let the artifact decide".
-        lora: dict[str, Any] = {}
-        if rank is not None:
-            lora["rank"] = rank
-        if train_mlp is not None:
-            lora["train_mlp"] = train_mlp
-        if train_attn is not None:
-            lora["train_attn"] = train_attn
-
-        body: dict[str, Any] = {
-            "session_id": self.require_session(),
-            "model_seq_id": self.next_model_seq(),
-            "state_path": path,
-            "base_model": base_model,
-            "type": "create_model_from_state",
-        }
-        if lora:
-            body["lora_config"] = lora
-        if load_optimizer is not None:
-            body["load_optimizer"] = load_optimizer
-        if user_metadata:
-            body["user_metadata"] = dict(user_metadata)
-
-        config = (
-            LoraConfig(rank=rank, train_mlp=train_mlp, train_attn=train_attn)
-            if rank is not None and train_mlp is not None and train_attn is not None
-            else None
+        _warn_checkpoint_api_change("create_lora_trainer_from_state")
+        return self.create_trainer_from_state(
+            path, base_model=base_model, user_metadata=user_metadata,
+            load_optimizer=load_optimizer,
+            lora_config={"rank": rank, "train_mlp": train_mlp, "train_attn": train_attn},
         )
-        return self._create_trainer(P.PATH_CREATE_MODEL_FROM_STATE, body, config)
 
     def _trainer_handle(
         self,
@@ -678,6 +721,8 @@ class ServiceClient(CheckpointClient):
         body: dict[str, Any],
         config: LoraConfig | None,
         info: ModelInfo | None,
+        *,
+        lora_only: bool = False,
     ) -> Any:
         from .trainer import LoraTrainer
 
@@ -687,7 +732,7 @@ class ServiceClient(CheckpointClient):
             if not isinstance(model_name, str) or not model_name.strip():
                 raise ConfigurationError("get_info returned no base model for the restored trainer")
             body["base_model"] = model_name
-            if info.is_lora is not None:
+            if not lora_only and info.is_lora is not None:
                 body["training_mode"] = "lora" if info.is_lora else "full"
         return LoraTrainer(
             service=self,
@@ -898,66 +943,47 @@ class ServiceClient(CheckpointClient):
 
     create_lora_training_client_async = create_lora_trainer_async
 
+    async def create_trainer_from_state_async(
+        self,
+        path: str,
+        *,
+        base_model: str | None = None,
+        load_optimizer: bool | None = False,
+        lora_config: Mapping[str, Any] | LoraConfig | None = None,
+        user_metadata: dict[str, Any] | None = None,
+        weights_access_token: str | None = None,
+        optimizer: Any | None = None,
+    ) -> Any:
+        """Async counterpart of create_trainer_from_state."""
+        body, config = self._checkpoint_request(
+            path, base_model, user_metadata, weights_access_token, optimizer,
+            load_optimizer=load_optimizer, lora_config=lora_config,
+        )
+        return await self._create_trainer_async(
+            P.PATH_CREATE_MODEL_FROM_STATE, body, config, lora_only=lora_config is not None
+        )
+
     async def create_lora_trainer_from_state_async(
         self,
         path: str,
         *,
-        base_model: str,
+        base_model: str | None = None,
         rank: int | None = None,
         train_mlp: bool | None = None,
         train_attn: bool | None = None,
         load_optimizer: bool | None = None,
         user_metadata: dict[str, Any] | None = None,
     ) -> Any:
-        """Async twin of :meth:`create_lora_trainer_from_state`."""
-        if not isinstance(path, str) or not path:
-            raise ConfigurationError(
-                "create_lora_trainer_from_state requires a non-empty checkpoint path"
-            )
-        if not isinstance(base_model, str) or not base_model:
-            raise ConfigurationError(
-                "create_lora_trainer_from_state requires a non-empty base_model"
-            )
-        if rank is not None and (
-            isinstance(rank, bool) or not isinstance(rank, int) or rank <= 0
-        ):
-            raise ConfigurationError(
-                f"rank must be a positive integer or None, got {rank!r}"
-            )
-        for name, value in (
-            ("train_mlp", train_mlp),
-            ("train_attn", train_attn),
-            ("load_optimizer", load_optimizer),
-        ):
-            if value is not None and not isinstance(value, bool):
-                raise ConfigurationError(f"{name} must be a bool or None, got {value!r}")
+        """Async twin of :meth:`create_lora_trainer_from_state`.
 
-        lora: dict[str, Any] = {}
-        if rank is not None:
-            lora["rank"] = rank
-        if train_mlp is not None:
-            lora["train_mlp"] = train_mlp
-        if train_attn is not None:
-            lora["train_attn"] = train_attn
-        body: dict[str, Any] = {
-            "session_id": self.require_session(),
-            "model_seq_id": self.next_model_seq(),
-            "state_path": path,
-            "base_model": base_model,
-            "type": "create_model_from_state",
-        }
-        if lora:
-            body["lora_config"] = lora
-        if load_optimizer is not None:
-            body["load_optimizer"] = load_optimizer
-        if user_metadata:
-            body["user_metadata"] = dict(user_metadata)
-        config = (
-            LoraConfig(rank=rank, train_mlp=train_mlp, train_attn=train_attn)
-            if rank is not None and train_mlp is not None and train_attn is not None
-            else None
+        Use create_trainer_from_state. This method will be removed in 0.4.0.
+        """
+        _warn_checkpoint_api_change("create_lora_trainer_from_state_async")
+        return await self.create_trainer_from_state_async(
+            path, base_model=base_model, user_metadata=user_metadata,
+            load_optimizer=load_optimizer,
+            lora_config={"rank": rank, "train_mlp": train_mlp, "train_attn": train_attn},
         )
-        return await self._create_trainer_async(P.PATH_CREATE_MODEL_FROM_STATE, body, config)
 
     async def create_training_client_from_state_async(
         self,
@@ -967,11 +993,15 @@ class ServiceClient(CheckpointClient):
         weights_access_token: str | None = None,
         optimizer: Any | None = None,
     ) -> Any:
-        """Async twin of :meth:`create_training_client_from_state`."""
-        body = self._checkpoint_request(
-            path, base_model, user_metadata, weights_access_token, optimizer, load_optimizer=False
+        """Async twin of :meth:`create_training_client_from_state`.
+
+        Use create_trainer_from_state. This method will be removed in 0.4.0.
+        """
+        _warn_checkpoint_api_change("create_training_client_from_state_async")
+        return await self.create_trainer_from_state_async(
+            path, base_model=base_model, user_metadata=user_metadata,
+            weights_access_token=weights_access_token, optimizer=optimizer,
         )
-        return await self._create_trainer_async(P.PATH_LOAD_WEIGHTS, body)
 
     async def create_training_client_from_state_with_optimizer_async(
         self,
@@ -980,11 +1010,15 @@ class ServiceClient(CheckpointClient):
         user_metadata: dict[str, str] | None = None,
         weights_access_token: str | None = None,
     ) -> Any:
-        """Async twin of :meth:`create_training_client_from_state_with_optimizer`."""
-        body = self._checkpoint_request(
-            path, base_model, user_metadata, weights_access_token, None, load_optimizer=True
+        """Async twin of :meth:`create_training_client_from_state_with_optimizer`.
+
+        Use create_trainer_from_state. This method will be removed in 0.4.0.
+        """
+        _warn_checkpoint_api_change("create_training_client_from_state_with_optimizer_async")
+        return await self.create_trainer_from_state_async(
+            path, base_model=base_model, user_metadata=user_metadata,
+            weights_access_token=weights_access_token, load_optimizer=True,
         )
-        return await self._create_trainer_async(P.PATH_LOAD_WEIGHTS, body)
 
     async def create_sampler_async(
         self,
@@ -1614,7 +1648,7 @@ class ServiceClient(CheckpointClient):
             log.warning("lifecycle report failed (ignored): %s", exc)
 
     def _create_trainer(
-        self, path: str, body: dict[str, Any], config: LoraConfig | None = None
+        self, path: str, body: dict[str, Any], config: LoraConfig | None = None, *, lora_only: bool = False
     ) -> Any:
         """Create a training model through the service plane.
 
@@ -1630,17 +1664,17 @@ class ServiceClient(CheckpointClient):
             request_id, timeout=None, parse=P.parse_model_id
         )
         info = None
-        if path == P.PATH_LOAD_WEIGHTS:
+        if path == P.PATH_CREATE_MODEL_FROM_STATE and (not lora_only or "base_model" not in body):
             info = ModelInfo.from_wire(
                 self._post_json(P.PATH_GET_INFO, {"type": "get_info", "model_id": model_id})
             )
-        trainer = self._trainer_handle(model_id, body, config, info)
+        trainer = self._trainer_handle(model_id, body, config, info, lora_only=lora_only)
         event_type, summary, details = _trainer_lifecycle(model_id, body)
         self._reporter.lifecycle(event_type, summary, data=details)
         return trainer
 
     async def _create_trainer_async(
-        self, path: str, body: dict[str, Any], config: LoraConfig | None = None
+        self, path: str, body: dict[str, Any], config: LoraConfig | None = None, *, lora_only: bool = False
     ) -> Any:
         request_id = await self._asubmit_on(
             path, body, base_url=self._config.service_train_base_url
@@ -1649,11 +1683,11 @@ class ServiceClient(CheckpointClient):
             base_url=self._config.service_base_url
         ).resolve(request_id, timeout=None, parse=P.parse_model_id)
         info = None
-        if path == P.PATH_LOAD_WEIGHTS:
+        if path == P.PATH_CREATE_MODEL_FROM_STATE and (not lora_only or "base_model" not in body):
             info = ModelInfo.from_wire(
                 await self._apost_json(P.PATH_GET_INFO, {"type": "get_info", "model_id": model_id})
             )
-        trainer = self._trainer_handle(model_id, body, config, info)
+        trainer = self._trainer_handle(model_id, body, config, info, lora_only=lora_only)
         await self._report_lifecycle_async(_trainer_lifecycle(model_id, body))
         return trainer
 

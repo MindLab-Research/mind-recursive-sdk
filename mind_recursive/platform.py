@@ -50,6 +50,7 @@ from ._errors import (
     status_to_error,
 )
 from ._transport import JSON_CONTENT_TYPE, Transport
+from ._version import SDK_VERSION
 
 __all__ = [
     "Account",
@@ -1937,7 +1938,7 @@ class _InferenceHTTP:
         return {
             "X-API-Key": self._api._config.api_key,
             "Accept": accept,
-            "User-Agent": "mind-recursive-python",
+            "User-Agent": SDK_VERSION,
         }
 
     def _client(self, timeout: float) -> httpx.Client:

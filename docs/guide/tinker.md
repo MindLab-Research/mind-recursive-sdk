@@ -160,7 +160,9 @@ except mr.MindRecursiveError:
     ...
 ```
 
-### `load_state` 与 `load_weights`
+### `load_state` 与 `load_weights`（已弃用）
+
+推荐使用 `create_training_client_from_state` 或 `create_training_client_from_state_with_optimizer` 创建新训练器。
 
 `load_state(path)` 只加载权重，`load_weights(path, optimizer=True)` 默认连优化器一起
 加载。两者不是别名。迁移时如果原代码依赖 Tinker 的 `load_state`，继续用

@@ -67,7 +67,7 @@ state_path = trainer.save_state("latest", overwrite=True).result()
 | `save_weights_and_get_sampler(*, record_stability_info=False, kind="snapshot")` | `Sampler` | 临时导出权重并创建 sampler；阻塞到导出完成。不接 `name`／`ttl_seconds` |
 | `save_weights_only(name, ...)` | `APIFuture[str]` | 只保存权重，见 [Checkpoint](checkpoints.md) |
 | `save_state(name, ...)` | `APIFuture[str]` | 保存权重 + 优化器状态，见 [Checkpoint](checkpoints.md) |
-| `load_weights(path, *, optimizer=True)` | `APIFuture[dict]` | 向当前模型加载权重 |
+| `load_weights(path, *, optimizer=True)` | `APIFuture[dict]` | 已弃用，续训请[从检查点创建新训练器](checkpoints.md) |
 | `load_state(path)` / `load_state_with_optimizer(path)` | `APIFuture[dict]` | 上游拼写，分别固定只加载权重 / 连优化器一起加载 |
 
 属性：`model_id`、`base_model`、`lora_config`、`session_id`。

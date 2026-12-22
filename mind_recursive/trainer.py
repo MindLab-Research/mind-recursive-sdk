@@ -24,6 +24,7 @@ from contextvars import ContextVar
 import logging
 import threading
 import time
+import warnings
 from typing import Any, Callable, Sequence
 
 from . import _protocol as P
@@ -217,6 +218,16 @@ def _maybe_compress(body: bytes) -> tuple[bytes, str | None]:
         )
         return body, None
     return zstd.ZstdCompressor().compress(body), "zstd"
+
+
+def _warn_in_place_load() -> None:
+    warnings.warn(
+        "In-place load_state, load_weights and load_state_with_optimizer are deprecated "
+        "and will be removed in 0.4.0. To create a new trainer, use "
+        "create_trainer_from_state(path, load_optimizer=...) with the desired optimizer setting.",
+        DeprecationWarning,
+        stacklevel=4,
+    )
 
 
 class LoraTrainer:
@@ -838,8 +849,7 @@ class LoraTrainer:
 
         Written under ``mint://.../checkpoints/...``. Only this product can
         start a training resume -- hand it to
-        :meth:`~mind_recursive.ServiceClient.create_training_client_from_state_with_optimizer`, or to
-        :meth:`load_state_with_optimizer` to load it into a live model.
+        :meth:`~mind_recursive.ServiceClient.create_training_client_from_state_with_optimizer`.
         A weights-only path cannot: the server rejects it as a training
         source.
 
@@ -867,7 +877,11 @@ class LoraTrainer:
     def load_weights(
         self, path: str, *, optimizer: bool = True
     ) -> APIFuture[dict[str, Any]]:
-        """Load weights from a ``mint://`` path into this model.
+        """Load weights into this existing model.
+
+        Deprecated. Scheduled for removal in 0.4.0.
+
+        For a new trainer, use ServiceClient.create_trainer_from_state.
 
         Args:
             path: a checkpoint path returned by :meth:`save_weights`.
@@ -882,6 +896,10 @@ class LoraTrainer:
                 so ported code keeps its meaning -- aliasing ``load_state``
                 to this one would silently restore the optimizer.
         """
+        return self._load_weights(path, optimizer=optimizer)
+
+    def _load_weights(self, path: str, *, optimizer: bool) -> APIFuture[dict[str, Any]]:
+        _warn_in_place_load()
         request_id = self._submit_ordered(
             P.PATH_LOAD_WEIGHTS,
             lambda seq: {
@@ -909,6 +927,8 @@ class LoraTrainer:
     def load_state(self, path: str) -> APIFuture[dict[str, Any]]:
         """Load the weights alone, leaving the optimizer as it is.
 
+        Deprecated. Scheduled for removal in 0.4.0.
+
         Upstream's ``load_state`` means *weights only*, so this cannot be an
         alias of :meth:`load_weights`, which defaults to restoring the
         optimizer too: aliasing them would make ported code silently resume
@@ -920,16 +940,18 @@ class LoraTrainer:
         starts a fresh model from a checkpoint instead of mutating a live one.
         They exist here so ported code keeps its meaning.
         """
-        return self.load_weights(path, optimizer=False)
+        return self._load_weights(path, optimizer=False)
 
     def load_state_with_optimizer(self, path: str) -> APIFuture[dict[str, Any]]:
         """Load weights and optimizer state -- the resume case.
+
+        Deprecated. Scheduled for removal in 0.4.0.
 
         Upstream's explicit spelling for what :meth:`load_weights` does by
         default. See :meth:`load_state` for why these two are methods rather
         than aliases.
         """
-        return self.load_weights(path, optimizer=True)
+        return self._load_weights(path, optimizer=True)
 
     def get_info(self) -> ModelInfo:
         """The server's record of this model.
@@ -1353,7 +1375,14 @@ class LoraTrainer:
     async def load_weights_async(
         self, path: str, *, optimizer: bool = True
     ) -> dict[str, Any]:
-        """Async twin of :meth:`load_weights`."""
+        """Async twin of :meth:`load_weights`.
+
+        Deprecated. Scheduled for removal in 0.4.0.
+        """
+        return await self._load_weights_async(path, optimizer=optimizer)
+
+    async def _load_weights_async(self, path: str, *, optimizer: bool) -> dict[str, Any]:
+        _warn_in_place_load()
         request_id = await self._asubmit_ordered(
             P.PATH_LOAD_WEIGHTS,
             lambda seq: {
@@ -1373,12 +1402,18 @@ class LoraTrainer:
         return value
 
     async def load_state_async(self, path: str) -> dict[str, Any]:
-        """Async twin of :meth:`load_state` (weights only)."""
-        return await self.load_weights_async(path, optimizer=False)
+        """Async twin of :meth:`load_state` (weights only).
+
+        Deprecated. Scheduled for removal in 0.4.0.
+        """
+        return await self._load_weights_async(path, optimizer=False)
 
     async def load_state_with_optimizer_async(self, path: str) -> dict[str, Any]:
-        """Async twin of :meth:`load_state_with_optimizer`."""
-        return await self.load_weights_async(path, optimizer=True)
+        """Async twin of :meth:`load_state_with_optimizer`.
+
+        Deprecated. Scheduled for removal in 0.4.0.
+        """
+        return await self._load_weights_async(path, optimizer=True)
 
     async def get_info_async(self) -> ModelInfo:
         """Async twin of :meth:`get_info`."""

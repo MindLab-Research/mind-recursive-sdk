@@ -1,5 +1,7 @@
 # ServiceClient
 
+> 本次新增 `sc.create_trainer_from_state`。0.4.0 计划移除三个原地加载方法和三个旧续训创建方法。详见[迁移计划](checkpoints.md)。
+
 `ServiceClient` 是一个训练 session。构造它就创建 session，训练、采样和上报都挂在
 这个 session 下。
 
@@ -136,13 +138,14 @@ with mr.ServiceClient() as sc:
 |---|---|
 | `create_lora_training_client` | `create_lora_trainer`（别名） |
 | `create_sampling_client` | `create_sampler`（薄壳，接受上游的位置参数） |
+| `create_trainer_from_state(path, *, base_model=None, load_optimizer=False, lora_config=None, ...)` | 推荐，默认仅加载权重，传入 `load_optimizer=True` 同时恢复优化器 |
 | `create_training_client_from_state` | 从训练检查点加载全参或 LoRA 权重，基座可省略 |
 | `create_training_client_from_state_with_optimizer` | 从训练检查点恢复权重和优化器，基座可省略 |
 
 ```python
 sc.create_lora_training_client("Qwen/Qwen3.8-27B", 32).result()
 sc.create_sampling_client(model_path="mint://run/adapters/step-1").result()
-sc.create_training_client_from_state(
+sc.create_trainer_from_state(
     "mint://run/checkpoints/step-1",
     base_model="Qwen/Qwen3.8-27B",
 ).result()

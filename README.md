@@ -1,5 +1,7 @@
 # MIND-RECURSIVE SDK
 
+> 本次新增 `sc.create_trainer_from_state`。0.4.0 计划移除三个原地加载方法和三个旧续训创建方法。详见[迁移计划](docs/guide/checkpoints.md)。
+
 ## 安装
 
 ```bash

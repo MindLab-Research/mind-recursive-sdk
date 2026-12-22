@@ -1,5 +1,7 @@
 # API 参考
 
+> 本次新增 `sc.create_trainer_from_state`。0.4.0 计划移除三个原地加载方法和三个旧续训创建方法。详见[迁移计划](../guide/checkpoints.md)。
+
 公开符号都从 `mind_recursive` 导出。这一页按对象列出签名和返回类型；使用示例见
 [guide/](../guide/README.md)。
 
@@ -140,7 +142,7 @@ ServiceClient(
 |---|---|---|
 | `create_full_trainer(base_model, *, user_metadata=None)` | `LoraTrainer` | 创建全参训练模型，支持普通 SFT 和 Jev |
 | `create_lora_trainer(base_model, rank=32, seed=None, train_mlp=True, train_attn=True, train_unembed=False, user_metadata=None, optimizer=None)` | `LoraTrainer` | 创建训练模型；`optimizer` 只接受 AdamW |
-| `create_lora_trainer_from_state(path, *, base_model, rank=None, train_mlp=None, train_attn=None, load_optimizer=None, user_metadata=None)` | `LoraTrainer` | 创建模型并加载 checkpoint |
+| `create_lora_trainer_from_state(path, *, base_model=None, rank=None, train_mlp=None, train_attn=None, load_optimizer=None, user_metadata=None)` | `LoraTrainer` | 创建模型并加载 checkpoint |
 | `create_sampler(model_path=None, *, base_model=None, model_id=None, kind="snapshot", record_stability_info=False, deploy_base_model=None, training_model_id=None)` | `Sampler` | 创建采样客户端 |
 | `log(message, *, level="info", step=None)` | `None` | 运行日志 |
 | `event(type, *, level="info", code=None, message=None, data=None, step=None)` | `None` | 结构化事件 |
@@ -158,6 +160,7 @@ Tinker 拼写：
 |---|---|
 | `create_lora_training_client` | `create_lora_trainer`（别名） |
 | `create_sampling_client` | `create_sampler`（薄壳，接受上游位置参数） |
+| `create_trainer_from_state(path, *, base_model=None, load_optimizer=False, lora_config=None, ...)` | 推荐，默认仅加载权重，传入 `load_optimizer=True` 同时恢复优化器 |
 | `create_training_client_from_state` | 从训练检查点加载全参或 LoRA 权重，基座可省略 |
 | `create_training_client_from_state_with_optimizer` | 从训练检查点恢复权重和优化器，基座可省略 |
 | `get_server_capabilities_async` | 原生 `ServiceClient` 直接提供 |
@@ -178,7 +181,7 @@ Tinker 拼写：
 | `optim_step(optim_params=None, *, adam_params=None)` | `APIFuture[dict[str, Any]]` | 应用梯度；只接受 `AdamParams` |
 | `save_weights_only(name, ttl_seconds=None, user_metadata=None, *, overwrite=False)` | `APIFuture[str]` | 持久保存权重到 `adapters/`；默认不带 TTL；`ephemeral` 前缀保留给临时导出 |
 | `save_state(name, ttl_seconds=None, overwrite=False, user_metadata=None)` | `APIFuture[str]` | 保存权重 + 优化器到 `checkpoints/`；默认带 72h TTL |
-| `load_weights(path, *, optimizer=True)` | `APIFuture[dict[str, Any]]` | 向当前模型加载权重 |
+| `load_weights(path, *, optimizer=True)` | `APIFuture[dict[str, Any]]` | 已弃用，向当前模型加载权重 |
 | `load_state(path)` | `APIFuture[dict[str, Any]]` | 只加载权重 |
 | `load_state_with_optimizer(path)` | `APIFuture[dict[str, Any]]` | 加载权重 + 优化器 |
 | `get_info()` | `ModelInfo` | 服务端模型记录；同步 |

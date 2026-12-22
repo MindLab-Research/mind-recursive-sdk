@@ -108,15 +108,16 @@ def train(args: Config, train_conv: list, val_conv: list) -> str:
 
     sc = mr.ServiceClient(base_url=args.base_url)
     with sc:
-        trainer = sc.create_lora_trainer(
-            base_model=args.model, rank=args.lora_rank, train_unembed=False
-        )
-        sc.log(f"session {sc.session_id}, trainer {trainer.model_id} created")
-
         if args.resume_from:
-            print(f"resuming from {args.resume_from}")
-            trainer.load_weights(args.resume_from).result()
+            trainer = sc.create_trainer_from_state(
+                args.resume_from, base_model=args.model, load_optimizer=True
+            )
             sc.log(f"resumed from {args.resume_from}")
+        else:
+            trainer = sc.create_lora_trainer(
+                base_model=args.model, rank=args.lora_rank, train_unembed=False
+            )
+        sc.log(f"session {sc.session_id}, trainer {trainer.model_id} created")
 
         # 运行日志是给人读的时间线，控制台「运行日志」tab 只渲染 type="log"。
         # 训练指标走 sc.metric，两者不要混：一个画曲线，一个讲发生了什么。

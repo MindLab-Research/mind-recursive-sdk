@@ -43,6 +43,7 @@ from ._errors import (
     RateLimitError,
     status_to_error,
 )
+from ._version import SDK_VERSION
 
 __all__ = ["Transport", "AsyncTransport", "JSON_CONTENT_TYPE", "PROTO_CONTENT_TYPE"]
 
@@ -105,7 +106,7 @@ class Transport:
 
     def __init__(self, config: Config, *, user_agent: str | None = None) -> None:
         self._config = config
-        self._user_agent = user_agent or "mind-recursive-python"
+        self._user_agent = user_agent or SDK_VERSION
         self._clients: dict[str, httpx.Client] = {}
         self._closed = False
         #: Called just before a retry sleeps. Reporting uses this to record

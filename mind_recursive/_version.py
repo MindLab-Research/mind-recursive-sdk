@@ -18,9 +18,7 @@ try:
 except PackageNotFoundError:  # pragma: no cover - only when run from an uninstalled tree
     __version__ = "0.0.0"
 
-#: Sent in ``create_session`` and ``client/config``. Honest about which client
-#: this is: pretending to be the stock SDK would make server-side debugging
-#: harder for everyone.
+#: Default platform User-Agent and the sdk_version in client/config and session/create.
 SDK_VERSION = f"mind-recursive-python/{__version__}"
 
 __all__ = ["SDK_VERSION", "__version__"]

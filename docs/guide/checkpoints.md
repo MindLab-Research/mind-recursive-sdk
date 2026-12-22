@@ -1,7 +1,22 @@
 # Checkpoint 与续训
 
-这一页讲四件事：保存什么、怎么加载、怎么从 checkpoint 起一个新的训练、以及续训时
-选哪个入口。
+## 向 0.4.0 迁移计划
+
+当前仍可调用以下六个方法。0.4.0 计划只保留一个从检查点创建训练器的入口
+`sc.create_trainer_from_state`。推荐使用该方法及异步版本 `await sc.create_trainer_from_state_async(path)`。
+
+| 现有方法 | 当前行为 | 当前提示 | 0.4.0 计划 |
+|---|---|---|---|
+| `trainer.load_state` | 原地加载权重，保留当前优化器 | 已弃用 | 移除 |
+| `trainer.load_weights` | 原地加载，默认恢复优化器 | 已弃用 | 移除 |
+| `trainer.load_state_with_optimizer` | 原地恢复权重和优化器 | 已弃用 | 移除 |
+| `sc.create_training_client_from_state` | 新建训练器，初始化新优化器 | 即将变更 | 移除 |
+| `sc.create_training_client_from_state_with_optimizer` | 新建训练器，恢复优化器 | 即将变更 | 移除 |
+| `sc.create_lora_trainer_from_state` | 新建 LoRA 训练器，可指定 LoRA 配置 | 即将变更 | 移除 |
+
+原地加载会发出 `DeprecationWarning`，创建方法会发出 `FutureWarning`。
+从原地加载迁移时，请使用返回的新训练器。新训练器有独立的 `model_id`，
+不会保留旧训练器内存中的优化器状态。
 
 ## 两种保存
 
@@ -74,48 +89,27 @@ sampler = trainer.create_sampler(model_path=path)
 `sampler_weights`，`save_state` 登记 `checkpoint`。不需要再调用 `sc.artifact()`。
 保存失败不会登记。
 
-## 加载到当前模型
-
-`load_weights(path, *, optimizer=True)` 把 checkpoint 加载进一个已经存在的模型：
-
-```python
-trainer.load_weights(state_path).result()                 # 权重 + 优化器
-trainer.load_weights(weights_path, optimizer=False).result()  # 只加载权重
-```
-
-`optimizer=True` 是默认值，用于续训；`optimizer=False` 用于只换权重、保留当前优化器
-状态（例如回滚到某个权重快照）。
-
-上游拼写的两个方法固定了 `optimizer`：
-
-```python
-trainer.load_state(path).result()                   # 只加载权重
-trainer.load_state_with_optimizer(path).result()    # 权重 + 优化器
-```
-
-`load_state` 不是 `load_weights` 的别名，它只加载权重。
-
 ## 从 checkpoint 起训
 
 全参和 LoRA 训练都可以从 `save_state` 返回的路径创建新 trainer。根据用途选择其中一种调用。
 
 ```python
 # 只加载权重，重新初始化优化器
-trainer = sc.create_training_client_from_state(state_path)
+trainer = sc.create_trainer_from_state(state_path)
 
 # 同时恢复权重和优化器，继续上次训练
-trainer = sc.create_training_client_from_state_with_optimizer(state_path)
+trainer = sc.create_trainer_from_state(state_path, load_optimizer=True)
 ```
 
-通用入口从 checkpoint 继承基座和训练模式。Jev 恢复优化器时，训练进程数（rank 数）要与保存时一致。
+默认继承 checkpoint 的基座和训练模式。指定兼容目标时可传入 `base_model`。Jev 恢复优化器时，训练进程数（rank 数）要与保存时一致。
 调用方需自行记录数据进度。恢复后再次保存时，使用新返回的路径。
 
 ### 指定 LoRA 配置
 
-`create_lora_trainer_from_state` 在一次提交里创建模型并加载 checkpoint：
+通过 `lora_config` 指定要覆盖的配置。旧 LoRA 接口未指定 `load_optimizer` 时，请传 `load_optimizer=None` 保持服务端默认行为。
 
 ```python
-trainer = sc.create_lora_trainer_from_state(
+trainer = sc.create_trainer_from_state(
     "mint://.../checkpoints/sft-step-500",
     base_model="Qwen/Qwen3.8-27B",
 )
@@ -128,21 +122,21 @@ trainer = sc.create_lora_trainer_from_state(
 | 参数 | 必填 | 说明 |
 |---|---|---|
 | `path` | 是 | `save_state` 返回的 `checkpoints/...` 路径 |
-| `base_model` | 是 | 这次训练使用的 API 层模型名 |
-| `rank` | 否 | 覆盖 checkpoint 的 rank |
-| `train_mlp` | 否 | 覆盖 MLP 是否参与训练 |
-| `train_attn` | 否 | 覆盖 attention 是否参与训练 |
-| `load_optimizer` | 否 | `None` 跟随 checkpoint；`False` 只加载权重；`True` 要求 checkpoint 含优化器 |
+| `base_model` | 否 | 省略时继承检查点基座，显式指定时使用目标模型 |
+| `lora_config.rank` | 否 | 覆盖 checkpoint 的 rank |
+| `lora_config.train_mlp` | 否 | 覆盖 MLP 是否参与训练 |
+| `lora_config.train_attn` | 否 | 覆盖 attention 是否参与训练 |
+| `load_optimizer` | 否 | `None` 使用服务端默认值，默认 `False` 只加载权重，`True` 要求 checkpoint 含优化器 |
 | `user_metadata` | 否 | 记录在资源上的标签 |
 
 不传的结构参数不会出现在请求里，由服务端从 checkpoint 解析：
 
 ```python
 # 只覆盖 rank，其余沿用 checkpoint
-trainer = sc.create_lora_trainer_from_state(
+trainer = sc.create_trainer_from_state(
     state_path,
     base_model="Qwen/Qwen3.8-27B",
-    rank=16,
+    lora_config={"rank": 16},
 )
 ```
 
@@ -150,7 +144,7 @@ trainer = sc.create_lora_trainer_from_state(
 时才有值，否则是 `None`。
 
 `get_info()` 也查不到 effective rank：它只反映这次建模请求里显式带上的 LoRA 字段。
-续训时不传 `rank`，无论 checkpoint 存的是什么，都会得到：
+续训时不传 `rank`，部分服务端可能返回：
 
 ```python
 info = trainer.get_info()
@@ -165,10 +159,10 @@ info.lora_rank  # None
 `rank`：
 
 ```python
-trainer = sc.create_lora_trainer_from_state(
+trainer = sc.create_trainer_from_state(
     state_path,
     base_model="Qwen/Qwen3.8-27B",
-    rank=8,  # 必须与 checkpoint 一致，否则是覆盖而不是回读
+    lora_config={"rank": 8},  # 必须与 checkpoint 一致，否则是覆盖而不是回读
 )
 trainer.get_info().lora_rank  # 8
 ```
@@ -182,17 +176,18 @@ trainer.get_info().lora_rank  # 8
 `adapters/...` 不是训练状态，服务端会拒绝。SDK 不检查 `mint://` 前缀或路径形状，
 只校验非空字符串；路径能否解析由服务端决定。
 
-### base model 身份
+### 指定目标基座
 
-通用恢复方法可以省略 `base_model`。`create_lora_trainer_from_state` 要求显式传入。
-服务端会校验模型访问权限，并拒绝与 checkpoint 基座不一致的请求。
+默认只传训练检查点路径。需要切换目标时，使用有训练权限的模型名。服务端校验目标权限，训练引擎校验权重兼容性。
 
-## 两种续训方式怎么选
+```python
+trainer = sc.create_trainer_from_state(state_path, base_model=target_model)
+```
 
-| 场景 | 用 |
-|---|---|
-| 新建一个模型，从 checkpoint 继续训练 | `sc.create_lora_trainer_from_state(path, base_model=...)` |
-| 往一个已经存在的模型加载权重 / 回滚 / warm start | `trainer.load_weights(path, optimizer=...)` |
+### 迁移已有代码
+
+`trainer.load_weights`、`load_state` 和 `load_state_with_optimizer` 及其异步版本已弃用。它们会修改当前训练器。
+推荐从检查点创建新训练器，后续步骤使用返回的对象。只恢复权重时，新训练器的优化器会重新初始化。
 
 完整例子：
 
@@ -205,18 +200,9 @@ with mr.ServiceClient() as sc:
 
 with mr.ServiceClient() as sc:
     # 新进程续训：一次提交完成建模型 + 加载
-    resumed = sc.create_lora_trainer_from_state(
-        state,
-        base_model="Qwen/Qwen3.8-27B",
-    )
+    resumed = sc.create_trainer_from_state(state, load_optimizer=True)
     out = resumed.forward_backward(next_batch).result()
     resumed.optim_step(mr.AdamParams(learning_rate=1e-4)).result()
-```
-
-如果只想在同一个模型上继续，不需要新建：
-
-```python
-trainer.load_state_with_optimizer(state).result()
 ```
 
 ## 相关文档
