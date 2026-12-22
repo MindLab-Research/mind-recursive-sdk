@@ -1,6 +1,6 @@
 [project]
 name = "mind-recursive"
-version = "0.3.3"
+version = "0.3.4"
 description = "Python SDK for the Mind Recursive platform: custom training loops, managed training, deployment and inference"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,6 +25,9 @@ dependencies = [
     # forward_backward is protobuf-only on the wire (no JSON branch upstream),
     # so numpy is required to pack tensors, not an optional extra.
     "numpy>=1.24",
+    # zstd compression for forward_backward request bodies and retrieve_future
+    # response payloads.
+    "zstandard>=0.22",
 ]
 
 [project.scripts]
@@ -37,9 +40,8 @@ Repository = "https://github.com/MindLab-Research/mind-recursive-sdk"
 [project.optional-dependencies]
 # Client-side autograd for forward_backward_custom; not needed by built-in losses.
 custom-loss = ["torch>=2.2"]
-# zstd compression of forward_backward bodies, enabled only when the server's
-# client/config returns proto_compress_fwdbwd=true.
-zstd = ["zstandard>=0.22"]
+# Compatibility extra alias; zstandard is part of default dependencies.
+zstd = []
 # Running the recipes in recipes/. Rendering messages -> tokens + loss mask is
 # NOT an SDK concern (it depends on the model's chat template and on dataset
 # policy), so this is a recipe extra, not a feature of the library.

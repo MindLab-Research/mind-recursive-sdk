@@ -18,6 +18,8 @@ Byte-level conventions copied from the upstream encoder
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 
 from ..types import (
@@ -121,7 +123,8 @@ def encode_forward_backward_request(
     *,
     model_id: str,
     seq_id: int,
-    data: list[Datum],
+    data: Sequence[Datum] = (),
+    encoded_data: Sequence[bytes] | None = None,
     loss_fn: str,
     loss_fn_config: dict[str, float | str] | None = None,
     forward_only: bool = False,
@@ -132,7 +135,9 @@ def encode_forward_backward_request(
         model_id: the training model this step applies to.
         seq_id: monotonic step sequence within the session. Upstream always
             sets it (>= 1); a 0 trips the server's range check.
-        data: the batch.
+        data: the batch when raw :class:`Datum` instances are supplied.
+        encoded_data: pre-encoded :func:`encode_datum` payloads, avoiding a
+            second pass when chunk sizing already encoded each datum.
         loss_fn: one of the server's loss function names.
         loss_fn_config: optional loss parameters. Numbers are dual-written to
             the legacy and v2 maps; strings exist only on v2.
@@ -141,8 +146,12 @@ def encode_forward_backward_request(
     out = bytearray()
     out += field_string(S.ForwardBackwardRequest.MODEL_ID, model_id)
     out += field_varint(S.ForwardBackwardRequest.SEQ_ID, int(seq_id))
-    for datum in data:
-        out += field_message(S.ForwardBackwardRequest.DATA, encode_datum(datum))
+    if encoded_data is not None:
+        for raw_datum in encoded_data:
+            out += field_message(S.ForwardBackwardRequest.DATA, raw_datum)
+    else:
+        for datum in data:
+            out += field_message(S.ForwardBackwardRequest.DATA, encode_datum(datum))
     out += field_string(S.ForwardBackwardRequest.LOSS_FN, loss_fn)
 
     if loss_fn_config:

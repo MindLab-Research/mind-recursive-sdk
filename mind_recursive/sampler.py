@@ -335,7 +335,10 @@ class Sampler:
         return APIFuture(
             str(request_id),
             # Poll the future on the plane that produced it, not on /train.
-            self._service.resolver(base_url=self._service.config.sample_base_url),
+            self._service.resolver(
+                base_url=self._service.config.sample_base_url,
+                accept=P.PROTO_CONTENT_TYPE,
+            ),
             P.parse_sample_response,
         )
 
@@ -380,7 +383,8 @@ class Sampler:
         if not request_id:
             raise ConfigurationError(f"asample returned no request_id: {payload!r}")
         return await self._service.async_resolver(
-            base_url=self._service.config.sample_base_url
+            base_url=self._service.config.sample_base_url,
+            accept=P.PROTO_CONTENT_TYPE,
         ).resolve(request_id, timeout=None, parse=P.parse_sample_response)
 
     async def compute_logprobs_async(

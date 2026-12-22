@@ -46,7 +46,6 @@ __all__ = [
     "PATH_REPORT_ARTIFACT",
     "PATH_REPORT_SUMMARY",
     "PROTO_CONTENT_TYPE",
-    "ACCEPT_PROTO_OR_JSON",
     "parse_model_id",
     "parse_weights_path",
     "parse_sampler_binding",
@@ -141,9 +140,6 @@ PATH_REPORT_SUMMARY = "/{session_id}/summary"
 SAMPLER_KINDS = ("snapshot", "inflight")
 
 PROTO_CONTENT_TYPE = "application/x-protobuf"
-#: forward_backward futures resolve to protobuf; everything else to JSON. We
-#: advertise both and branch on the response's Content-Type.
-ACCEPT_PROTO_OR_JSON = "application/x-protobuf, application/json"
 
 
 def _require(payload: dict[str, Any], key: str, what: str) -> Any:

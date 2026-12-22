@@ -26,9 +26,10 @@ Polling resolves to one of three things:
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import random
-import asyncio
 import threading
 import time
 from typing import Any, Awaitable, Callable, Generic, TypeVar
@@ -63,12 +64,48 @@ def _poll_delay(attempt: int, queue_state: str | None) -> float:
     return random.uniform(_POLL_MIN, max(target, _POLL_MIN))
 
 
+def _zstd_available() -> bool:
+    """Whether ``zstandard`` is importable in the current environment."""
+    try:
+        import zstandard  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _decompress_zstd(data: bytes) -> bytes:
+    """Decompress a ``zstd`` response body when ``httpx`` left it raw."""
+    import zstandard as zstd
+
+    dctx = zstd.ZstdDecompressor()
+    try:
+        obj = dctx.decompressobj()
+        out = bytearray(obj.decompress(data))
+        while obj.eof and obj.unused_data:
+            unused = obj.unused_data
+            obj = dctx.decompressobj()
+            out.extend(obj.decompress(unused))
+        return bytes(out)
+    except zstd.ZstdError as exc:
+        raise ValueError(f"invalid zstd response body: {exc}") from exc
+
+
 def _decode_poll(result: _PollResult) -> tuple[dict[str, Any] | bytes, str | None]:
     if isinstance(result, httpx.Response):
+        raw = result.content
+        encodings = [
+            item.strip().lower()
+            for item in result.headers.get_list("Content-Encoding", split_commas=True)
+        ]
+        manual_zstd = "zstd" in encodings and isinstance(
+            getattr(result, "_decoder", None), httpx._decoders.IdentityDecoder
+        )
+        if manual_zstd:
+            raw = _decompress_zstd(raw)
         content_type = result.headers.get("Content-Type", "").lower()
         if "protobuf" in content_type or "octet-stream" in content_type:
-            return result.content, None
-        result = result.json()
+            return raw, None
+        result = json.loads(raw) if manual_zstd else result.json()
     if isinstance(result, (bytes, bytearray)):
         return bytes(result), None
     return result, result.get("type")
@@ -162,6 +199,12 @@ class FutureResolver:
             if timeout is not None and self._clock() - started >= timeout:
                 raise _poll_error(result, FutureTimeoutError(request_id, timeout, queue_state))
 
+            # An active queue already waited on the server's 30s long-poll window,
+            # so renew immediately; back off only when paused or indeterminate.
+            if queue_state == "active":
+                attempt = 0
+                continue
+
             delay = _poll_delay(attempt, queue_state)
             if timeout is not None:
                 remaining = timeout - (self._clock() - started)
@@ -214,6 +257,10 @@ class AsyncFutureResolver:
 
             if timeout is not None and self._clock() - started >= timeout:
                 raise _poll_error(result, FutureTimeoutError(request_id, timeout, queue_state))
+
+            if queue_state == "active":
+                attempt = 0
+                continue
 
             delay = _poll_delay(attempt, queue_state)
             if timeout is not None:

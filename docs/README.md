@@ -23,7 +23,7 @@ pip install git+https://github.com/MindLab-Research/mind-recursive-sdk@main
 
 | extra | 用途 |
 |---|---|
-| `zstd` | 服务端要求压缩 `forward_backward` 请求体时使用；没装只会 warning 并发未压缩 body |
+| `zstd` | 兼容保留的空 extra；`zstandard` 随默认依赖安装，用于 `forward_backward` 请求压缩与 `retrieve_future` 响应解压 |
 | `recipes` | 运行 `recipes/` 里的示例，需要 `transformers` 和 `jinja2` |
 | `dev` | 开发与测试 |
 

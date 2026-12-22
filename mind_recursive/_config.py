@@ -55,6 +55,7 @@ __all__ = [
 ENV_API_KEYS = ("MIND_RECURSIVE_API_KEY",)
 ENV_BASE_URLS = ("MIND_RECURSIVE_BASE_URL",)
 ENV_WEB_URLS = ("MIND_RECURSIVE_WEB_URL",)
+ENV_HTTP2 = ("MIND_RECURSIVE_HTTP2",)
 
 #: The production origin, used when neither ``base_url=`` nor
 #: ``MIND_RECURSIVE_BASE_URL`` is set. Point other environments at their
@@ -203,6 +204,7 @@ class Config:
     #: meant to stay on the relay path; the platform's billing and
     #: reporter clients set this for the same reason.
     trust_env: bool = False
+    http2: bool = False
 
     def redacted(self) -> dict[str, str]:
         """Loggable form -- never includes the key."""
@@ -285,6 +287,14 @@ def resolve_base_urls(
     }
 
 
+def _resolve_http2(http2: bool | None, env: dict[str, str] | None = None) -> bool:
+    if http2 is not None:
+        return bool(http2)
+    environ = os.environ if env is None else env
+    raw = _first_env(ENV_HTTP2, environ).lower()
+    return raw in ("1", "true", "yes", "on")
+
+
 def build_config(
     *,
     api_key: str | None = None,
@@ -293,6 +303,7 @@ def build_config(
     connect_timeout: float = 30.0,
     max_retries: int = 3,
     trust_env: bool = False,
+    http2: bool | None = None,
     env: dict[str, str] | None = None,
 ) -> Config:
     """Assemble a :class:`Config` from arguments and environment."""
@@ -314,4 +325,5 @@ def build_config(
         connect_timeout=connect_timeout,
         max_retries=max_retries,
         trust_env=trust_env,
+        http2=_resolve_http2(http2, env),
     )

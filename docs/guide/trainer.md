@@ -223,9 +223,10 @@ sampler = trainer.save_weights_and_get_sampling_client()   # 返回 Sampler，�
 
 ## 协议细节
 
-`forward_backward` 的请求体是 protobuf，没有 JSON 路径，所以 `numpy` 是硬依赖。
-服务端通过 `client/config` 要求 zstd 压缩时，安装 `mind_recursive[zstd]` 即可启用；没装会
-warning 一次，然后发送未压缩请求体，服务端两种都接受。
+`forward_backward` 的请求体与 `retrieve_future` 返回结果均为 protobuf，`numpy` 与 `zstandard`
+作为默认依赖随包安装：服务端通过 `client/config` 返回 `proto_compress_fwdbwd=true` 时，SDK 使用
+zstd 压缩请求体；`retrieve_future` 同时声明 `Accept: application/x-protobuf` 与
+`Accept-Encoding: zstd` 以接收压缩二进制回包。
 
 ## 相关文档
 

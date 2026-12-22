@@ -19,9 +19,11 @@ a learning rate cannot trip it.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 import logging
 import threading
+import time
 from typing import Any, Callable, Sequence
 
 from . import _protocol as P
@@ -199,12 +201,11 @@ def _checkpoint_name(name: str, method: str) -> str:
 
 
 def _maybe_compress(body: bytes) -> tuple[bytes, str | None]:
-    """zstd-compress when the extra is installed.
+    """zstd-compress ``forward_backward`` bodies when ``zstandard`` is available.
 
-    Compression is requested by the server, but the codec is an optional
-    dependency. Rather than fail a training run over a missing extra, we warn
-    once and send the body uncompressed -- the server accepts both; only the
-    bandwidth differs.
+    ``zstandard`` is a default dependency of ``mind-recursive``. Keep a
+    graceful fallback so running from an uninstalled source tree warns and
+    sends the body uncompressed rather than failing a training run.
     """
     try:
         import zstandard as zstd
@@ -212,7 +213,7 @@ def _maybe_compress(body: bytes) -> tuple[bytes, str | None]:
         log.warning(
             "server asked for zstd-compressed forward_backward bodies but "
             "'zstandard' is not installed; sending uncompressed "
-            "(pip install 'mind_recursive[zstd]')"
+            "(pip install zstandard)"
         )
         return body, None
     return zstd.ZstdCompressor().compress(body), "zstd"
@@ -242,7 +243,10 @@ class LoraTrainer:
         self._full_training = full_training
         # seq_id must be >= 1: a 0 trips the server's range check.
         self._seq = 0
+        self._committed_seq = 0
         self._sequence_lock = threading.Lock()
+        self._sync_waiters: dict[int, threading.Event] = {}
+        self._async_waiters: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
         self._custom_owner: object | None = None
         self._custom_error: BaseException | None = None
 
@@ -280,7 +284,9 @@ class LoraTrainer:
         """
         return self
 
-    def _next_seq(self) -> int:
+    def _reserve_seqs(self, count: int = 1) -> list[int]:
+        if count < 1:
+            raise ValueError(f"seq reservation count must be >= 1, got {count}")
         with self._sequence_lock:
             if self._custom_error is not None:
                 raise RuntimeError(
@@ -289,8 +295,66 @@ class LoraTrainer:
                 ) from self._custom_error
             if self._custom_owner is not None and _CUSTOM_OWNER.get() is not self._custom_owner:
                 raise RuntimeError("A custom loss is in progress on this trainer; wait for it first")
-            self._seq += 1
-            return self._seq
+            start = self._seq + 1
+            self._seq += count
+            return list(range(start, start + count))
+
+    def _next_seq(self) -> int:
+        return self._reserve_seqs(1)[0]
+
+    def _wait_turn_sync(self, min_seq: int) -> None:
+        with self._sequence_lock:
+            if self._committed_seq >= min_seq - 1:
+                return
+            waiter = threading.Event()
+            self._sync_waiters[min_seq] = waiter
+        waiter.wait()
+
+    async def _wait_turn_async(self, min_seq: int) -> None:
+        with self._sequence_lock:
+            if self._committed_seq >= min_seq - 1:
+                return
+            loop = asyncio.get_running_loop()
+            waiter = asyncio.Event()
+            self._async_waiters[min_seq] = (loop, waiter)
+        await waiter.wait()
+
+    def _finish_turn(self, max_seq: int) -> None:
+        sync_waiter: threading.Event | None = None
+        async_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+        with self._sequence_lock:
+            if max_seq > self._committed_seq:
+                self._committed_seq = max_seq
+            next_min = self._committed_seq + 1
+            sync_waiter = self._sync_waiters.pop(next_min, None)
+            async_waiter = self._async_waiters.pop(next_min, None)
+        if sync_waiter is not None:
+            sync_waiter.set()
+        if async_waiter is not None:
+            loop, ev = async_waiter
+            loop.call_soon_threadsafe(ev.set)
+
+    def _submit_ordered(
+        self, endpoint: str, build_body: Callable[[int], dict[str, Any]]
+    ) -> str:
+        seq = self._next_seq()
+        body = build_body(seq)
+        self._wait_turn_sync(seq)
+        try:
+            return self._service._submit(endpoint, body)
+        finally:
+            self._finish_turn(seq)
+
+    async def _asubmit_ordered(
+        self, endpoint: str, build_body: Callable[[int], dict[str, Any]]
+    ) -> str:
+        seq = self._next_seq()
+        body = build_body(seq)
+        await self._wait_turn_async(seq)
+        try:
+            return await self._service._asubmit(endpoint, body)
+        finally:
+            self._finish_turn(seq)
 
     def _begin_custom_loss(self) -> object:
         with self._sequence_lock:
@@ -337,22 +401,33 @@ class LoraTrainer:
         if not batch:
             raise ValueError("forward_backward needs at least one datum")
 
-        chunks = self._split_batch(batch)
-        if len(chunks) == 1:
-            return self._submit_forward_backward(
-                chunks[0], loss_fn, loss_fn_config, forward_only
+        encoded_chunks = self._split_encoded_batch(batch)
+        parallel = bool(self._service.client_config.parallel_fwdbwd_chunks)
+        request_ids = self._submit_encoded_chunks(
+            encoded_chunks,
+            loss_fn,
+            loss_fn_config,
+            forward_only,
+            parallel=parallel,
+        )
+        resolver = self._service.resolver(accept=P.PROTO_CONTENT_TYPE)
+        if len(request_ids) == 1:
+            return APIFuture(
+                request_ids[0],
+                resolver,
+                P.parse_forward_backward_output,
             )
 
         log.debug(
             "splitting %d datums into %d chunks for the negotiated budget",
             len(batch),
-            len(chunks),
+            len(encoded_chunks),
         )
         futures = [
-            self._submit_forward_backward(chunk, loss_fn, loss_fn_config, forward_only)
-            for chunk in chunks
+            APIFuture(req_id, resolver, P.parse_forward_backward_output)
+            for req_id in request_ids
         ]
-        return _CombinedForwardBackward(futures)  # type: ignore[return-value]
+        return _CombinedForwardBackward(futures, parallel=parallel)  # type: ignore[return-value]
 
     def forward(
         self,
@@ -443,14 +518,35 @@ class LoraTrainer:
         finally:
             self._end_custom_loss()
 
-    def _split_batch(self, batch: list[Datum]) -> list[list[Datum]]:
-        """Split a batch by the negotiated datum-count and byte limits.
+    def _split_encoded_batch(self, batch: list[Datum]) -> list[list[bytes]]:
+        """Encode each datum once and split into chunks by count and byte limits.
 
-        Datum size is measured by encoding it, which is exact rather than
-        estimated. A single datum over the byte budget is passed through
-        whole: splitting one example would change the training semantics, so
-        the server's 413 is the honest outcome.
+        A single datum over the byte budget is passed through whole: splitting
+        one example would change the training semantics, so the server's 413 is
+        the honest outcome.
         """
+        max_datums, max_bytes = self._service.client_config.chunk_budget()
+        chunks: list[list[bytes]] = []
+        current: list[bytes] = []
+        current_bytes = 0
+
+        for datum in batch:
+            encoded = self._encode_datum_for_sizing(datum)
+            size = len(encoded)
+            too_many = max_datums > 0 and len(current) >= max_datums
+            too_big = max_bytes > 0 and current_bytes + size > max_bytes
+            if current and (too_many or too_big):
+                chunks.append(current)
+                current, current_bytes = [], 0
+            current.append(encoded)
+            current_bytes += size
+
+        if current:
+            chunks.append(current)
+        return chunks
+
+    def _split_batch(self, batch: list[Datum]) -> list[list[Datum]]:
+        """Split a batch by the negotiated datum-count and byte limits."""
         max_datums, max_bytes = self._service.client_config.chunk_budget()
         chunks: list[list[Datum]] = []
         current: list[Datum] = []
@@ -476,17 +572,18 @@ class LoraTrainer:
 
         return encode_datum(datum)
 
-    def _submit_forward_backward(
+    def _prepare_fwdbwd_payload(
         self,
-        batch: list[Datum],
+        seq_id: int,
+        encoded_chunk: list[bytes],
         loss_fn: LossFnType,
         loss_fn_config: dict[str, float | str] | None,
         forward_only: bool,
-    ) -> APIFuture[ForwardBackwardOutput]:
+    ) -> tuple[bytes, str | None]:
         body = encode_forward_backward_request(
             model_id=self._model_id,
-            seq_id=self._next_seq(),
-            data=batch,
+            seq_id=seq_id,
+            encoded_data=encoded_chunk,
             loss_fn=loss_fn,
             loss_fn_config=loss_fn_config,
             forward_only=forward_only,
@@ -494,7 +591,10 @@ class LoraTrainer:
         encoding: str | None = None
         if self._service.client_config.proto_compress_fwdbwd:
             body, encoding = _maybe_compress(body)
+        return body, encoding
 
+    def _post_fwdbwd_item(self, item: tuple[bytes, str | None]) -> str:
+        body, encoding = item
         payload = self._service.post_proto(
             P.PATH_FORWARD_BACKWARD, body, content_encoding=encoding
         )
@@ -503,11 +603,41 @@ class LoraTrainer:
             raise ConfigurationError(
                 f"forward_backward returned no request_id: {payload!r}"
             )
-        return APIFuture(
-            str(request_id),
-            self._service.resolver(),
-            P.parse_forward_backward_output,
-        )
+        return str(request_id)
+
+    def _submit_encoded_chunks(
+        self,
+        encoded_chunks: list[list[bytes]],
+        loss_fn: LossFnType,
+        loss_fn_config: dict[str, float | str] | None,
+        forward_only: bool,
+        *,
+        parallel: bool,
+    ) -> list[str]:
+        seqs = self._reserve_seqs(len(encoded_chunks))
+        prepared = [
+            self._prepare_fwdbwd_payload(
+                seq, chunk, loss_fn, loss_fn_config, forward_only
+            )
+            for seq, chunk in zip(seqs, encoded_chunks)
+        ]
+        self._wait_turn_sync(seqs[0])
+        try:
+            if len(prepared) == 1:
+                return [self._post_fwdbwd_item(prepared[0])]
+            if parallel:
+                workers = min(len(prepared) - 1, 8)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    tail_futures = [
+                        pool.submit(self._post_fwdbwd_item, item)
+                        for item in prepared[1:]
+                    ]
+                    tail_ids = [fut.result() for fut in tail_futures]
+                first_id = self._post_fwdbwd_item(prepared[0])
+                return [first_id, *tail_ids]
+            return [self._post_fwdbwd_item(item) for item in prepared]
+        finally:
+            self._finish_turn(seqs[-1])
 
     def optim_step(
         self,
@@ -551,12 +681,13 @@ class LoraTrainer:
                 "optim_step Adam parameters will be rejected by the backend: %s", detail
             )
 
-        request_id = self._service._submit(
+        wire_params = params.to_wire()
+        request_id = self._submit_ordered(
             P.PATH_OPTIM_STEP,
-            {
-                "adam_params": params.to_wire(),
+            lambda seq: {
+                "adam_params": wire_params,
                 "model_id": self._model_id,
-                "seq_id": self._next_seq(),
+                "seq_id": seq,
                 "type": "optim_step",
             },
         )
@@ -610,31 +741,34 @@ class LoraTrainer:
                 "pick another name"
             )
 
-        if train_state:
-            body: dict[str, Any] = {
-                "model_id": self._model_id,
-                "seq_id": self._next_seq(),
-                "overwrite": overwrite,
-                "path": _checkpoint_name(name, "save_weights"),
-                "type": "save_weights",
-            }
-            endpoint = P.PATH_SAVE_WEIGHTS
-        else:
-            body = {
-                "model_id": self._model_id,
-                "seq_id": self._next_seq(),
-                "kind": "snapshot",
-                "overwrite": overwrite,
-                "path": _checkpoint_name(name, "save_weights"),
-                "type": "save_weights_for_sampler",
-            }
-            endpoint = P.PATH_SAVE_WEIGHTS_FOR_SAMPLER
+        safe_path = _checkpoint_name(name, "save_weights")
+        endpoint = P.PATH_SAVE_WEIGHTS if train_state else P.PATH_SAVE_WEIGHTS_FOR_SAMPLER
 
-        if ttl_seconds is not None:
-            body["ttl_seconds"] = ttl_seconds
-        if user_metadata:
-            body["user_metadata"] = user_metadata
-        request_id = self._service._submit(endpoint, body)
+        def _build_save_body(seq: int) -> dict[str, Any]:
+            if train_state:
+                body: dict[str, Any] = {
+                    "model_id": self._model_id,
+                    "seq_id": seq,
+                    "overwrite": overwrite,
+                    "path": safe_path,
+                    "type": "save_weights",
+                }
+            else:
+                body = {
+                    "model_id": self._model_id,
+                    "seq_id": seq,
+                    "kind": "snapshot",
+                    "overwrite": overwrite,
+                    "path": safe_path,
+                    "type": "save_weights_for_sampler",
+                }
+            if ttl_seconds is not None:
+                body["ttl_seconds"] = ttl_seconds
+            if user_metadata:
+                body["user_metadata"] = user_metadata
+            return body
+
+        request_id = self._submit_ordered(endpoint, _build_save_body)
         artifact_type = "checkpoint" if train_state else "sampler_weights"
 
         def _report_saved(path: str) -> None:
@@ -748,12 +882,12 @@ class LoraTrainer:
                 so ported code keeps its meaning -- aliasing ``load_state``
                 to this one would silently restore the optimizer.
         """
-        request_id = self._service._submit(
+        request_id = self._submit_ordered(
             P.PATH_LOAD_WEIGHTS,
-            {
+            lambda seq: {
                 "model_id": self._model_id,
                 "path": path,
-                "seq_id": self._next_seq(),
+                "seq_id": seq,
                 "optimizer": bool(optimizer),
                 "type": "load_weights",
             },
@@ -895,16 +1029,17 @@ class LoraTrainer:
         # Built directly rather than via save_weights_only() because that
         # method reports a user artefact and forbids the ``ephemeral`` prefix
         # -- both wrong for a throwaway export.
-        seq = self._next_seq()
-        body: dict[str, Any] = {
-            "model_id": self._model_id,
-            "seq_id": seq,
-            "kind": "snapshot",
-            "path": f"{EPHEMERAL_SAMPLER_NAME}-{seq}",
-            "ttl_seconds": EPHEMERAL_SAMPLER_TTL_SECONDS,
-            "type": "save_weights_for_sampler",
-        }
-        request_id = self._service._submit(P.PATH_SAVE_WEIGHTS_FOR_SAMPLER, body)
+        request_id = self._submit_ordered(
+            P.PATH_SAVE_WEIGHTS_FOR_SAMPLER,
+            lambda seq: {
+                "model_id": self._model_id,
+                "seq_id": seq,
+                "kind": "snapshot",
+                "path": f"{EPHEMERAL_SAMPLER_NAME}-{seq}",
+                "ttl_seconds": EPHEMERAL_SAMPLER_TTL_SECONDS,
+                "type": "save_weights_for_sampler",
+            },
+        )
         model_path = APIFuture(
             request_id,
             self._service.resolver(),
@@ -964,21 +1099,15 @@ class LoraTrainer:
         batch = list(data)
         if not batch:
             raise ValueError("forward_backward needs at least one datum")
-        chunks = self._split_batch(batch)
-        prepared: list[tuple[bytes, str | None]] = []
-        for chunk in chunks:
-            body = encode_forward_backward_request(
-                model_id=self._model_id,
-                seq_id=self._next_seq(),
-                data=chunk,
-                loss_fn=loss_fn,
-                loss_fn_config=loss_fn_config,
-                forward_only=forward_only,
+        encoded_chunks = self._split_encoded_batch(batch)
+        parallel = bool(self._service.client_config.parallel_fwdbwd_chunks)
+        seqs = self._reserve_seqs(len(encoded_chunks))
+        prepared = [
+            self._prepare_fwdbwd_payload(
+                seq, chunk, loss_fn, loss_fn_config, forward_only
             )
-            encoding: str | None = None
-            if self._service.client_config.proto_compress_fwdbwd:
-                body, encoding = _maybe_compress(body)
-            prepared.append((body, encoding))
+            for seq, chunk in zip(seqs, encoded_chunks)
+        ]
 
         async def submit(item: tuple[bytes, str | None]) -> str:
             body, encoding = item
@@ -992,17 +1121,39 @@ class LoraTrainer:
                 )
             return str(request_id)
 
-        request_ids = await asyncio.gather(*(submit(item) for item in prepared))
-        resolver = self._service.async_resolver()
-        parts = await asyncio.gather(
-            *(
-                resolver.resolve(
+        await self._wait_turn_async(seqs[0])
+        try:
+            if len(prepared) == 1:
+                request_ids = [await submit(prepared[0])]
+            elif parallel:
+                tail_ids = await asyncio.gather(*(submit(item) for item in prepared[1:]))
+                first_id = await submit(prepared[0])
+                request_ids = [first_id, *tail_ids]
+            else:
+                request_ids = [await submit(item) for item in prepared]
+        finally:
+            self._finish_turn(seqs[-1])
+
+        resolver = self._service.async_resolver(accept=P.PROTO_CONTENT_TYPE)
+        if parallel or len(request_ids) == 1:
+            parts = list(
+                await asyncio.gather(
+                    *(
+                        resolver.resolve(
+                            request_id, timeout=None, parse=P.parse_forward_backward_output
+                        )
+                        for request_id in request_ids
+                    )
+                )
+            )
+        else:
+            parts = [
+                await resolver.resolve(
                     request_id, timeout=None, parse=P.parse_forward_backward_output
                 )
                 for request_id in request_ids
-            )
-        )
-        return _merge_outputs(list(parts))
+            ]
+        return _merge_outputs(parts)
 
     async def forward_async(
         self,
@@ -1068,12 +1219,13 @@ class LoraTrainer:
                 "mind_recursive supports AdamParams only; a non-Adam optimizer has no "
                 "wire representation in this SDK"
             )
-        request_id = await self._service._asubmit(
+        wire_params = params.to_wire()
+        request_id = await self._asubmit_ordered(
             P.PATH_OPTIM_STEP,
-            {
-                "adam_params": params.to_wire(),
+            lambda seq: {
+                "adam_params": wire_params,
                 "model_id": self._model_id,
-                "seq_id": self._next_seq(),
+                "seq_id": seq,
                 "type": "optim_step",
             },
         )
@@ -1104,30 +1256,34 @@ class LoraTrainer:
                 "ephemeral export of save_weights_and_get_sampler(); "
                 "pick another name"
             )
-        if train_state:
-            body: dict[str, Any] = {
-                "model_id": self._model_id,
-                "seq_id": self._next_seq(),
-                "overwrite": overwrite,
-                "path": _checkpoint_name(name, "save_weights"),
-                "type": "save_weights",
-            }
-            endpoint = P.PATH_SAVE_WEIGHTS
-        else:
-            body = {
-                "model_id": self._model_id,
-                "seq_id": self._next_seq(),
-                "kind": "snapshot",
-                "overwrite": overwrite,
-                "path": _checkpoint_name(name, "save_weights"),
-                "type": "save_weights_for_sampler",
-            }
-            endpoint = P.PATH_SAVE_WEIGHTS_FOR_SAMPLER
-        if ttl_seconds is not None:
-            body["ttl_seconds"] = ttl_seconds
-        if user_metadata:
-            body["user_metadata"] = user_metadata
-        request_id = await self._service._asubmit(endpoint, body)
+        safe_path = _checkpoint_name(name, "save_weights")
+        endpoint = P.PATH_SAVE_WEIGHTS if train_state else P.PATH_SAVE_WEIGHTS_FOR_SAMPLER
+
+        def _build_save_body(seq: int) -> dict[str, Any]:
+            if train_state:
+                body: dict[str, Any] = {
+                    "model_id": self._model_id,
+                    "seq_id": seq,
+                    "overwrite": overwrite,
+                    "path": safe_path,
+                    "type": "save_weights",
+                }
+            else:
+                body = {
+                    "model_id": self._model_id,
+                    "seq_id": seq,
+                    "kind": "snapshot",
+                    "overwrite": overwrite,
+                    "path": safe_path,
+                    "type": "save_weights_for_sampler",
+                }
+            if ttl_seconds is not None:
+                body["ttl_seconds"] = ttl_seconds
+            if user_metadata:
+                body["user_metadata"] = user_metadata
+            return body
+
+        request_id = await self._asubmit_ordered(endpoint, _build_save_body)
         path = await self._service.async_resolver().resolve(
             request_id, timeout=None, parse=P.parse_weights_path
         )
@@ -1198,12 +1354,12 @@ class LoraTrainer:
         self, path: str, *, optimizer: bool = True
     ) -> dict[str, Any]:
         """Async twin of :meth:`load_weights`."""
-        request_id = await self._service._asubmit(
+        request_id = await self._asubmit_ordered(
             P.PATH_LOAD_WEIGHTS,
-            {
+            lambda seq: {
                 "model_id": self._model_id,
                 "path": path,
-                "seq_id": self._next_seq(),
+                "seq_id": seq,
                 "optimizer": bool(optimizer),
                 "type": "load_weights",
             },
@@ -1286,17 +1442,16 @@ class LoraTrainer:
             )
         if kind != "snapshot":
             raise ValueError(f"kind must be 'snapshot' or 'inflight', got {kind!r}")
-        seq = self._next_seq()
-        body: dict[str, Any] = {
-            "model_id": self._model_id,
-            "seq_id": seq,
-            "kind": "snapshot",
-            "path": f"{EPHEMERAL_SAMPLER_NAME}-{seq}",
-            "ttl_seconds": EPHEMERAL_SAMPLER_TTL_SECONDS,
-            "type": "save_weights_for_sampler",
-        }
-        request_id = await self._service._asubmit(
-            P.PATH_SAVE_WEIGHTS_FOR_SAMPLER, body
+        request_id = await self._asubmit_ordered(
+            P.PATH_SAVE_WEIGHTS_FOR_SAMPLER,
+            lambda seq: {
+                "model_id": self._model_id,
+                "seq_id": seq,
+                "kind": "snapshot",
+                "path": f"{EPHEMERAL_SAMPLER_NAME}-{seq}",
+                "ttl_seconds": EPHEMERAL_SAMPLER_TTL_SECONDS,
+                "type": "save_weights_for_sampler",
+            },
         )
         model_path = await self._service.async_resolver().resolve(
             request_id, timeout=None, parse=P.parse_weights_path
@@ -1325,11 +1480,18 @@ class _CombinedForwardBackward:
     means use the number of questions for Jev and token counts otherwise.
     """
 
-    __slots__ = ("_futures", "_value")
+    __slots__ = ("_futures", "_value", "_parallel", "_lock")
 
-    def __init__(self, futures: list[APIFuture[ForwardBackwardOutput]]) -> None:
+    def __init__(
+        self,
+        futures: list[APIFuture[ForwardBackwardOutput]],
+        *,
+        parallel: bool = True,
+    ) -> None:
         self._futures = futures
         self._value: ForwardBackwardOutput | None = None
+        self._parallel = parallel
+        self._lock = threading.Lock()
 
     @property
     def request_id(self) -> str:
@@ -1339,11 +1501,23 @@ class _CombinedForwardBackward:
         return all(f.done() for f in self._futures)
 
     def result(self, timeout: float | None = None) -> ForwardBackwardOutput:
-        if self._value is not None:
+        with self._lock:
+            if self._value is not None:
+                return self._value
+            deadline = None if timeout is None else time.monotonic() + timeout
+
+            def _resolve_one(fut: APIFuture[ForwardBackwardOutput]) -> ForwardBackwardOutput:
+                remaining = None if deadline is None else max(deadline - time.monotonic(), 0.0)
+                return fut.result(remaining)
+
+            if self._parallel and len(self._futures) > 1:
+                workers = min(len(self._futures), 8)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    parts = list(pool.map(_resolve_one, self._futures))
+            else:
+                parts = [_resolve_one(f) for f in self._futures]
+            self._value = _merge_outputs(parts)
             return self._value
-        parts = [f.result(timeout) for f in self._futures]
-        self._value = _merge_outputs(parts)
-        return self._value
 
     def __repr__(self) -> str:
         return f"<APIFuture (combined, {len(self._futures)} chunks)>"

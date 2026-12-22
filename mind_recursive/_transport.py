@@ -153,8 +153,31 @@ class Transport:
         }
 
     # -- client pools ---------------------------------------------------------
+    @staticmethod
+    def _pool_limits(pool: str) -> httpx.Limits:
+        if pool in ("train", "sample"):
+            return httpx.Limits(max_connections=128, max_keepalive_connections=64)
+        if pool == "heartbeat":
+            return httpx.Limits(max_connections=4, max_keepalive_connections=2)
+        if pool == "report":
+            return httpx.Limits(max_connections=8, max_keepalive_connections=4)
+        return httpx.Limits(max_connections=64, max_keepalive_connections=16)
+
+    @staticmethod
+    def _resolve_http2(enabled: bool) -> bool:
+        if not enabled:
+            return False
+        try:
+            import h2  # noqa: F401
+        except ImportError:
+            log.warning(
+                "http2=True requested but 'h2' is not installed; falling back to HTTP/1.1"
+            )
+            return False
+        return True
+
     def _client(self, pool: str, base_url: str) -> httpx.Client:
-        """Keep training, sampling streams, and control calls in separate pools."""
+        """Keep training, heartbeat, reporting, streams, and control in separate pools."""
         if self._closed:
             raise RuntimeError("transport is closed")
         key = f"{pool}:{base_url}"
@@ -169,7 +192,8 @@ class Transport:
                 # ambient environment has hijacked this traffic before.
                 trust_env=self._config.trust_env,
                 follow_redirects=False,
-                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+                limits=self._pool_limits(pool),
+                http2=self._resolve_http2(self._config.http2),
                 headers={"Accept-Encoding": "identity"},
             )
             self._clients[key] = client
@@ -284,10 +308,11 @@ class Transport:
                         "retrying %s %s after status %s in %.2fs (attempt %d/%d)",
                         method, log_path, response.status_code, delay, attempt + 1, budget,
                     )
-                    self._notify_retry(
-                        method, log_path, attempt + 1, budget,
-                        f"HTTP {response.status_code}", delay,
-                    )
+                    if pool != "report":
+                        self._notify_retry(
+                            method, log_path, attempt + 1, budget,
+                            f"HTTP {response.status_code}", delay,
+                        )
                     response.close()
                     time.sleep(delay)
                     continue
@@ -298,11 +323,12 @@ class Transport:
 
             # Transport fault with budget remaining.
             delay = _backoff_delay(attempt)
-            self._notify_retry(
-                method, log_path, attempt + 1, budget,
-                type(last_error).__name__ if last_error else "transport error",
-                delay,
-            )
+            if pool != "report":
+                self._notify_retry(
+                    method, log_path, attempt + 1, budget,
+                    type(last_error).__name__ if last_error else "transport error",
+                    delay,
+                )
             time.sleep(delay)
 
         raise last_error or APIError(f"{method} {path} exhausted its retry budget", path=path)
@@ -445,7 +471,8 @@ class AsyncTransport(Transport):
                 ),
                 trust_env=self._config.trust_env,
                 follow_redirects=False,
-                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+                limits=self._pool_limits(pool),
+                http2=self._resolve_http2(self._config.http2),
                 headers={"Accept-Encoding": "identity"},
             )
             self._clients[key] = client
@@ -554,10 +581,11 @@ class AsyncTransport(Transport):
                         "retrying %s %s after status %s in %.2fs (attempt %d/%d)",
                         method, log_path, response.status_code, delay, attempt + 1, budget,
                     )
-                    self._notify_retry(
-                        method, log_path, attempt + 1, budget,
-                        f"HTTP {response.status_code}", delay,
-                    )
+                    if pool != "report":
+                        self._notify_retry(
+                            method, log_path, attempt + 1, budget,
+                            f"HTTP {response.status_code}", delay,
+                        )
                     await response.aclose()
                     await asyncio.sleep(delay)
                     continue
@@ -567,11 +595,12 @@ class AsyncTransport(Transport):
                 raise error
 
             delay = _backoff_delay(attempt)
-            self._notify_retry(
-                method, log_path, attempt + 1, budget,
-                type(last_error).__name__ if last_error else "transport error",
-                delay,
-            )
+            if pool != "report":
+                self._notify_retry(
+                    method, log_path, attempt + 1, budget,
+                    type(last_error).__name__ if last_error else "transport error",
+                    delay,
+                )
             await asyncio.sleep(delay)
 
         raise last_error or APIError(f"{method} {path} exhausted its retry budget", path=path)

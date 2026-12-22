@@ -31,7 +31,7 @@ from ._config import Config, build_config, web_session_url
 from ._console import emit
 from ._diagnostics import annotate
 from ._errors import ConfigurationError, GoneError, SessionClosedError
-from ._futures import APIFuture, AsyncFutureResolver, FutureResolver
+from ._futures import APIFuture, AsyncFutureResolver, FutureResolver, _zstd_available
 from ._session import DEFAULT_HEARTBEAT_SECONDS, ClientConfig, Heartbeat
 from ._transport import AsyncTransport, JSON_CONTENT_TYPE, Transport
 from .reporter import Reporter
@@ -257,6 +257,7 @@ class ServiceClient(CheckpointClient):
         name: str | None = None,
         client_id: str | None = None,
         trust_env: bool = False,
+        http2: bool | None = None,
         config: Config | None = None,
         tags: list[str] | None = None,
         user_metadata: dict[str, Any] | None = None,
@@ -268,6 +269,7 @@ class ServiceClient(CheckpointClient):
             connect_timeout=connect_timeout,
             max_retries=max_retries,
             trust_env=trust_env,
+            http2=http2,
         )
         self._transport = Transport(self._config)
         # Retry diagnostics are reported as events, best-effort. The callback
@@ -303,6 +305,7 @@ class ServiceClient(CheckpointClient):
         try:
             self._open_session()
         except Exception:
+            self._reporter.close(timeout=0.0)
             self._transport.close()
             raise
 
@@ -465,7 +468,8 @@ class ServiceClient(CheckpointClient):
             {"session_id": session_id},
             # A heartbeat that outlives its own interval is worthless.
             timeout=min(self._heartbeat_seconds, 30.0),
-            max_retries=1,
+            max_retries=2,
+            pool="heartbeat",
             base_url=self._config.session_base_url,
         )
 
@@ -1219,12 +1223,25 @@ class ServiceClient(CheckpointClient):
         self._reporter.summary(mapping, **kwargs)
 
     # -- plumbing used by the client classes ----------------------------------
-    def resolver(self, *, base_url: str | None = None) -> FutureResolver:
+    def _poll_headers(self) -> dict[str, str]:
+        headers = self._headers()
+        if _zstd_available():
+            headers["Accept-Encoding"] = "zstd"
+        return headers
+
+    def resolver(
+        self,
+        *,
+        base_url: str | None = None,
+        accept: str = JSON_CONTENT_TYPE,
+    ) -> FutureResolver:
         """A resolver bound to one plane's ``retrieve_future``.
 
         Training calls default to the train plane. A sampling call passes the
         sample base so its future is polled on the plane that produced it; the
-        wire path is the same, the base is the distinction.
+        wire path is the same, the base is the distinction. Binary result
+        operations pass ``accept=PROTO_CONTENT_TYPE``; control operations keep
+        the JSON default.
         """
         base = base_url or self._config.train_base_url
         if base == self._config.sample_base_url:
@@ -1234,19 +1251,27 @@ class ServiceClient(CheckpointClient):
         else:
             path = P.PATH_RETRIEVE_FUTURE
         return FutureResolver(
-            lambda request_id: self._poll_future(request_id, base_url=base, path=path)
+            lambda request_id: self._poll_future(
+                request_id, base_url=base, path=path, accept=accept
+            )
         )
 
     def _poll_future(
-        self, request_id: str, *, base_url: str, path: str
+        self,
+        request_id: str,
+        *,
+        base_url: str,
+        path: str,
+        accept: str = JSON_CONTENT_TYPE,
     ) -> httpx.Response:
         """One ``retrieve_future`` round trip.
 
-        ``Accept`` offers protobuf as well as JSON because a
-        ``forward_backward`` result arrives binary. The response's own
-        ``Content-Type`` decides how it is read; we never assume. Request
-        the full payload: a metadata-only size envelope contains no result
-        for the future's parser.
+        ``accept`` matches the operation's wire payload format so binary
+        results negotiate ``application/x-protobuf`` directly. Pending (408)
+        and failure envelopes still arrive with ``Content-Type:
+        application/json`` and are dispatched by the response header. Request
+        the full payload: a metadata-only size envelope contains no result for
+        the future's parser.
         """
         return self._transport.request(
             "POST",
@@ -1254,8 +1279,8 @@ class ServiceClient(CheckpointClient):
             base_url=base_url,
             pool="train",
             json_body={"request_id": request_id, "allow_metadata_only": False},
-            accept=P.ACCEPT_PROTO_OR_JSON,
-            extra_headers=self._headers(),
+            accept=accept,
+            extra_headers=self._poll_headers(),
             # 408 is this endpoint's normal "still pending" signal, not a
             # retryable failure; the resolver consumes the try_again body.
             allow_statuses=frozenset({408}),
@@ -1304,9 +1329,10 @@ class ServiceClient(CheckpointClient):
                         "POST",
                         P.PATH_HEARTBEAT.format(session_id=session_id),
                         base_url=self._config.session_base_url,
+                        pool="heartbeat",
                         json_body={"session_id": session_id},
                         timeout=min(self._heartbeat_seconds, 30.0),
-                        max_retries=1,
+                        max_retries=2,
                         extra_headers=self._headers(),
                     )
                     failures = 0
@@ -1320,7 +1346,12 @@ class ServiceClient(CheckpointClient):
         except asyncio.CancelledError:  # pragma: no cover - normal shutdown
             return
 
-    def async_resolver(self, *, base_url: str | None = None) -> AsyncFutureResolver:
+    def async_resolver(
+        self,
+        *,
+        base_url: str | None = None,
+        accept: str = JSON_CONTENT_TYPE,
+    ) -> AsyncFutureResolver:
         """Async twin of :meth:`resolver`."""
         base = base_url or self._config.train_base_url
         if base == self._config.sample_base_url:
@@ -1330,11 +1361,18 @@ class ServiceClient(CheckpointClient):
         else:
             path = P.PATH_RETRIEVE_FUTURE
         return AsyncFutureResolver(
-            lambda request_id: self._apoll_future(request_id, base_url=base, path=path)
+            lambda request_id: self._apoll_future(
+                request_id, base_url=base, path=path, accept=accept
+            )
         )
 
     async def _apoll_future(
-        self, request_id: str, *, base_url: str, path: str
+        self,
+        request_id: str,
+        *,
+        base_url: str,
+        path: str,
+        accept: str = JSON_CONTENT_TYPE,
     ) -> httpx.Response:
         return await self.async_transport.request(
             "POST",
@@ -1342,8 +1380,8 @@ class ServiceClient(CheckpointClient):
             base_url=base_url,
             pool="train",
             json_body={"request_id": request_id, "allow_metadata_only": False},
-            accept=P.ACCEPT_PROTO_OR_JSON,
-            extra_headers=self._headers(),
+            accept=accept,
+            extra_headers=self._poll_headers(),
             allow_statuses=frozenset({408}),
         )
 
@@ -1450,6 +1488,7 @@ class ServiceClient(CheckpointClient):
                 pass
         if heartbeat is not None:
             heartbeat.stop()
+        await asyncio.to_thread(self._reporter.close)
         if session_id is not None:
             try:
                 await transport.request(
@@ -1723,6 +1762,7 @@ class ServiceClient(CheckpointClient):
 
         if heartbeat is not None:
             heartbeat.stop()
+        self._reporter.close()
         if session_id is not None:
             try:
                 self._post_json(

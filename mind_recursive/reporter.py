@@ -18,6 +18,7 @@ Reading reports back is a console/platform concern, not part of this SDK.
 
 from __future__ import annotations
 
+from collections import deque
 import logging
 import threading
 import time
@@ -50,6 +51,9 @@ _ROUTES = {
 #: endpoint must not hold a step for minutes.
 REPORT_TIMEOUT = 10.0
 REPORT_MAX_RETRIES = 1
+REPORT_FLUSH_TIMEOUT = 5.0
+_MAX_QUEUE_SIZE = 4096
+_MAX_EVENT_BATCH = 64
 
 _LEVELS = ("debug", "info", "warning", "error")
 
@@ -121,6 +125,12 @@ class Reporter:
         self._service = service
         self._lock = threading.Lock()
         self._seq = 0
+        self._queue: deque[tuple[str, str, dict[str, Any]]] = deque()
+        self._cond = threading.Condition()
+        self._worker: threading.Thread | None = None
+        self._in_flight = False
+        self._stopping = False
+        self._dropped = 0
 
     @property
     def reporter_id(self) -> str | None:
@@ -343,33 +353,121 @@ class Reporter:
 
     # -- sink -----------------------------------------------------------------
     def _record(self, kind: str, body: dict[str, Any]) -> None:
-        """POST one report through the service's own transport.
+        """Enqueue one report for background delivery on the report pool.
 
-        Reusing the transport keeps headers, retry policy, pooling and timeouts
-        identical to the rest of the run, so a reporting call cannot be the one
-        request that behaves differently. ``require_session`` only rules out a
-        closed client here: a report belongs to a session, and the client has
-        held one since construction.
-
-        Failures are logged and swallowed: reporting must never break training.
+        Capturing ``session_id`` at enqueue time lets reports queued just before
+        ``ServiceClient.close()`` flush cleanly before the session finishes.
         """
         try:
-            path = _ROUTES[kind]
+            _ = _ROUTES[kind]
             session_id = self._service.require_session()
-            payload = (
-                {"events": [body]} if kind in ("event", "log") else dict(body)
-            )
-            self._service.transport.request(
-                "POST",
-                path.format(session_id=session_id),
-                base_url=self._service.config.report_base_url,
-                pool="control",
-                json_body=payload,
-                timeout=REPORT_TIMEOUT,
-                max_retries=REPORT_MAX_RETRIES,
-            )
+            with self._cond:
+                if self._stopping:
+                    return
+                if len(self._queue) >= _MAX_QUEUE_SIZE:
+                    self._drop_one_locked()
+                self._queue.append((session_id, kind, body))
+                if self._worker is None or not self._worker.is_alive():
+                    self._worker = threading.Thread(
+                        target=self._run_worker,
+                        name="mind-recursive-reporter",
+                        daemon=True,
+                    )
+                    self._worker.start()
+                self._cond.notify()
         except Exception as exc:  # noqa: BLE001 - reporting must not break training
             log.warning("report %s failed (ignored): %s", kind, exc)
+
+    def _drop_one_locked(self) -> None:
+        dropped_idx: int | None = None
+        for idx, (_sid, item_kind, _body) in enumerate(self._queue):
+            if item_kind in ("log", "event", "metric"):
+                dropped_idx = idx
+                break
+        if dropped_idx is None or dropped_idx == 0:
+            self._queue.popleft()
+        else:
+            del self._queue[dropped_idx]
+        self._dropped += 1
+        if self._dropped == 1 or self._dropped % 100 == 0:
+            log.warning(
+                "report queue full (%d items); dropped %d report(s) to avoid blocking training",
+                _MAX_QUEUE_SIZE,
+                self._dropped,
+            )
+
+    def _run_worker(self) -> None:
+        while True:
+            with self._cond:
+                while not self._queue and not self._stopping:
+                    self._cond.wait()
+                if not self._queue and self._stopping:
+                    self._cond.notify_all()
+                    return
+                session_id, kind, first_body = self._queue.popleft()
+                if kind in ("event", "log"):
+                    events = [first_body]
+                    while (
+                        len(events) < _MAX_EVENT_BATCH
+                        and self._queue
+                        and self._queue[0][0] == session_id
+                        and self._queue[0][1] in ("event", "log")
+                    ):
+                        events.append(self._queue.popleft()[2])
+                    payload: dict[str, Any] = {"events": events}
+                else:
+                    payload = dict(first_body)
+                self._in_flight = True
+
+            try:
+                path = _ROUTES[kind]
+                self._service.transport.request(
+                    "POST",
+                    path.format(session_id=session_id),
+                    base_url=self._service.config.report_base_url,
+                    pool="report",
+                    json_body=payload,
+                    timeout=REPORT_TIMEOUT,
+                    max_retries=REPORT_MAX_RETRIES,
+                )
+            except Exception as exc:  # noqa: BLE001 - reporting must not break training
+                log.warning("report %s failed (ignored): %s", kind, exc)
+            finally:
+                with self._cond:
+                    self._in_flight = False
+                    if not self._queue:
+                        self._cond.notify_all()
+
+    def flush(self, timeout: float = REPORT_FLUSH_TIMEOUT) -> None:
+        """Wait up to ``timeout`` seconds for queued reports to finish sending."""
+        if timeout <= 0:
+            return
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._queue or self._in_flight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+
+    def close(self, timeout: float = REPORT_FLUSH_TIMEOUT) -> None:
+        """Stop accepting new reports and drain pending items within ``timeout``."""
+        deadline = time.monotonic() + max(timeout, 0.0)
+        with self._cond:
+            self._stopping = True
+            worker = self._worker
+            self._cond.notify_all()
+            while (self._queue or self._in_flight) and timeout > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._queue.clear()
+                    break
+                self._cond.wait(timeout=remaining)
+            if timeout <= 0:
+                self._queue.clear()
+        if worker is not None and worker.is_alive():
+            remaining = max(deadline - time.monotonic(), 0.0)
+            worker.join(timeout=remaining)
 
     def __repr__(self) -> str:
         return f"<Reporter {self.reporter_id or '(no session)'}>"
