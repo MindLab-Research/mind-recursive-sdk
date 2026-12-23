@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+import math
 from typing import Any, Callable, Literal, Mapping, Sequence, TYPE_CHECKING
+import warnings
 
 import numpy as np
 
@@ -351,23 +353,30 @@ class Datum:
         )
 
 
-#: The MinT backend accepts exactly one set of Adam hyperparameters. Anything
-#: else is rejected server-side, verbatim::
-#:
-#:     UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, eps=1e-8
-#:     and lora_plus_ratio=1
-#:
-#: Note these differ from the stock Tinker defaults (beta2=0.95, eps=1e-12),
-#: which is why we override rather than inherit them.
-MINT_ADAM_CONSTRAINT = {"beta1": 0.9, "beta2": 0.999, "eps": 1e-8}
+#: Deprecated compatibility placeholder; scheduled for removal in 0.4.0.
+MINT_ADAM_CONSTRAINT: dict[str, float] = {}
+
+
+def _check_adam_float(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(
+        value, (int, float, np.integer, np.floating)
+    ):
+        raise ValueError(f"Invalid {name} value: {value!r}")
+    f = float(value)
+    if not math.isfinite(f):
+        raise ValueError(f"Invalid {name} value: {value!r}")
+    return f
 
 
 @dataclass
 class AdamParams:
-    """Per-step Adam hyperparameters.
+    """Per-step AdamW hyperparameters.
 
-    Defaults satisfy the LoRA FSDP2 constraints. Overrides are forwarded
-    unchanged, including full-training settings such as Jev's beta2.
+    Parameter bounds follow ``torch.optim.AdamW``: all fields must be finite
+    real numbers with ``learning_rate >= 0``, ``0 <= beta1 < 1``,
+    ``0 <= beta2 < 1``, ``eps >= 0``, and ``weight_decay >= 0``. Nonpositive
+    ``grad_clip_norm`` values disable gradient clipping. All fields are
+    forwarded to the backend unchanged on each ``optim_step``.
     """
 
     learning_rate: float = 1e-4
@@ -377,14 +386,38 @@ class AdamParams:
     weight_decay: float = 0.0
     grad_clip_norm: float = 0.0
 
+    def __post_init__(self) -> None:
+        lr = _check_adam_float("learning_rate", self.learning_rate)
+        beta1 = _check_adam_float("beta1", self.beta1)
+        beta2 = _check_adam_float("beta2", self.beta2)
+        eps = _check_adam_float("eps", self.eps)
+        weight_decay = _check_adam_float("weight_decay", self.weight_decay)
+        grad_clip_norm = _check_adam_float("grad_clip_norm", self.grad_clip_norm)
+        if not 0.0 <= lr:
+            raise ValueError(f"Invalid learning_rate value: {self.learning_rate!r}")
+        if not 0.0 <= eps:
+            raise ValueError(f"Invalid eps value: {self.eps!r}")
+        if not 0.0 <= beta1 < 1.0:
+            raise ValueError(f"Invalid beta1 parameter: {self.beta1!r}")
+        if not 0.0 <= beta2 < 1.0:
+            raise ValueError(f"Invalid beta2 parameter: {self.beta2!r}")
+        if not 0.0 <= weight_decay:
+            raise ValueError(f"Invalid weight_decay value: {self.weight_decay!r}")
+        self.learning_rate = lr
+        self.beta1 = beta1
+        self.beta2 = beta2
+        self.eps = eps
+        self.weight_decay = weight_decay
+        self.grad_clip_norm = grad_clip_norm
+
     def violations(self) -> dict[str, tuple[float, float]]:
-        """``{field: (given, required)}`` for each LoRA FSDP2 constraint violation."""
-        out: dict[str, tuple[float, float]] = {}
-        for name, required in MINT_ADAM_CONSTRAINT.items():
-            given = getattr(self, name)
-            if given != required:
-                out[name] = (given, required)
-        return out
+        """Deprecated compatibility stub; scheduled for removal in 0.4.0."""
+        warnings.warn(
+            "AdamParams.violations is deprecated and will be removed in 0.4.0.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return {}
 
     def to_wire(self) -> dict[str, float]:
         return {

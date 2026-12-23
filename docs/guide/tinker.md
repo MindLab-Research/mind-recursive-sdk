@@ -172,8 +172,8 @@ except mr.MindRecursiveError:
 
 | 参数 | mind_recursive | Tinker 0.39 |
 |---|---|---|
-| `AdamParams.beta2` | `0.999`（MinT/FSDP2 强制） | `0.95` |
-| `AdamParams.eps` | `1e-8`（MinT/FSDP2 强制） | `1e-12` |
+| `AdamParams.beta2` | `0.999`（可显式传 `0.95` 等自定义值） | `0.95` |
+| `AdamParams.eps` | `1e-8`（可显式传 `1e-12` 等自定义值） | `1e-12` |
 | `LoraConfig.train_unembed` | `False`（训 LM head 的权重无法部署） | `True` |
 
 这些差异不会报错，但会改变训练结果，迁移时逐项确认。

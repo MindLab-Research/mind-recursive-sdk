@@ -101,27 +101,19 @@ cross_entropy  jev_cross_entropy  importance_sampling  ppo  cispo  dro  gspo  st
 ## Adam 参数
 
 ```python
-trainer.optim_step(mr.AdamParams(learning_rate=1e-4)).result()
+trainer.optim_step(mr.AdamParams(learning_rate=1e-4, beta2=0.95)).result()
 ```
 
-全参训练由所选模型的后端校验 AdamW 参数。LoRA 的 FSDP2 后端要求以下参数。
+`AdamParams` 在构造时按 `torch.optim.AdamW` 的参数定义域校验有限实数范围，并在每次 `optim_step`（包括新建训练与从检查点恢复训练）时将全部 6 个字段原样发给后端；模型或后端特有的附加限制由服务端校验。
 
-```text
-beta1=0.9, beta2=0.999, eps=1e-8, lora_plus_ratio=1
-```
-
-`AdamParams` 的默认值就是这组，所以只设置 `learning_rate` 不会触发约束。显式改
-`beta1` / `beta2` / `eps` 时 SDK 原样发送并打 warning，服务端会拒绝那一步并让
-future 以 `RequestFailedError` 结束。
-
-| 字段 | 默认值 |
-|---|---|
-| `learning_rate` | `1e-4` |
-| `beta1` | `0.9` |
-| `beta2` | `0.999` |
-| `eps` | `1e-8` |
-| `weight_decay` | `0.0` |
-| `grad_clip_norm` | `0.0` |
+| 字段 | 默认值 | 合法范围 |
+|---|---|---|
+| `learning_rate` | `1e-4` | 有限实数 `>= 0` |
+| `beta1` | `0.9` | 有限实数 `[0, 1)` |
+| `beta2` | `0.999` | 有限实数 `[0, 1)` |
+| `eps` | `1e-8` | 有限实数 `>= 0` |
+| `weight_decay` | `0.0` | 有限实数 `>= 0` |
+| `grad_clip_norm` | `0.0` | 任意有限实数（`<= 0` 表示不裁剪） |
 
 ## 自动分块
 

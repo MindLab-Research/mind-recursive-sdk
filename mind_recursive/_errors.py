@@ -174,8 +174,7 @@ class RequestFailedError(MindRecursiveError):
     ``category`` verbatim -- this is the channel through which backend
     constraints surface, e.g.::
 
-        UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, eps=1e-8
-        and lora_plus_ratio=1
+        UNSUPPORTED: loss_fn 'ppo' is not supported by this backend
     """
 
     def __init__(

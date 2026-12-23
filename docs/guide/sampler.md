@@ -58,6 +58,8 @@ on-policy RL 先用 `save_weights_and_get_sampler()`，每步存一份再采。
 
 ## 流式采样
 
+`ServiceClient(stream_read_timeout=180)` 设置流式采样每次等待读取数据的超时，包含首次响应。若省略该参数，默认取 `min(timeout, 180)`。收到采样数据或 Relay 转发的 Fleet 心跳都会重新计时。心跳不会产生采样事件，也不能说明模型生成了新 token。普通 `sample()` 和 `sample_async()` 沿用原有超时。流中断时 SDK 不自动重发请求，以免重复生成。
+
 用 `sample_stream()` 同步迭代，或用 `sample_stream_async()` 异步迭代。两者都接收纯文本 `ModelInput` 或 token ID 列表。SDK 使用创建 sampler 时返回的模型绑定，旧 sampler 缺少 `fleet_model_id` 时需要重新创建。
 
 ```python

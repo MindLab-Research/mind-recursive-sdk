@@ -27,6 +27,7 @@ import logging
 import os
 import random
 import secrets
+import socket
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -58,6 +59,33 @@ _RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 507, 509})
 
 _BACKOFF_BASE = 0.5
 _BACKOFF_CAP = 30.0
+
+_STREAM_POOL_LIMITS = httpx.Limits(
+    max_connections=128,
+    max_keepalive_connections=128,
+    keepalive_expiry=60.0,
+)
+
+#: OS-level TCP keepalive probes (~60s dead-peer detection on Linux/macOS) so a
+#: silently dropped cross-border or NAT flow cannot stall in ESTAB until timeout.
+_TCP_KEEPIDLE_SECONDS = 30
+_TCP_KEEPINTVL_SECONDS = 10
+_TCP_KEEPCNT = 3
+
+
+def _tcp_keepalive_socket_options() -> list[tuple[int, int, int]]:
+    """Build cross-platform ``SO_KEEPALIVE`` options for httpx/httpcore sockets."""
+    options: list[tuple[int, int, int]] = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    keepidle = getattr(socket, "TCP_KEEPIDLE", None)
+    if keepidle is None:
+        keepidle = getattr(socket, "TCP_KEEPALIVE", None)
+    if keepidle is not None:
+        options.append((socket.IPPROTO_TCP, keepidle, _TCP_KEEPIDLE_SECONDS))
+    if hasattr(socket, "TCP_KEEPINTVL"):
+        options.append((socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, _TCP_KEEPINTVL_SECONDS))
+    if hasattr(socket, "TCP_KEEPCNT"):
+        options.append((socket.IPPROTO_TCP, socket.TCP_KEEPCNT, _TCP_KEEPCNT))
+    return options
 
 
 def _new_traceparent() -> str:
@@ -156,6 +184,8 @@ class Transport:
     # -- client pools ---------------------------------------------------------
     @staticmethod
     def _pool_limits(pool: str) -> httpx.Limits:
+        if pool == "sample-stream":
+            return _STREAM_POOL_LIMITS
         if pool in ("train", "sample"):
             return httpx.Limits(max_connections=128, max_keepalive_connections=64)
         if pool == "heartbeat":
@@ -177,6 +207,27 @@ class Transport:
             return False
         return True
 
+    def _client_options(self, pool: str, *, asynchronous: bool = False) -> dict[str, Any]:
+        config = self._config
+        stream = pool == "sample-stream"
+        options: dict[str, Any] = {
+            "limits": self._pool_limits(pool),
+            "http2": self._resolve_http2(config.http2),
+            "trust_env": config.trust_env,
+        }
+        # An explicit HTTPX transport disables environment proxy discovery.
+        if stream and not config.trust_env:
+            transport = httpx.AsyncHTTPTransport if asynchronous else httpx.HTTPTransport
+            options["transport"] = transport(
+                **options, socket_options=_tcp_keepalive_socket_options()
+            )
+        options["timeout"] = httpx.Timeout(
+            config.timeout,
+            connect=config.connect_timeout,
+            read=config.stream_read_timeout if stream else config.timeout,
+        )
+        return options
+
     def _client(self, pool: str, base_url: str) -> httpx.Client:
         """Keep training, heartbeat, reporting, streams, and control in separate pools."""
         if self._closed:
@@ -186,15 +237,8 @@ class Transport:
         if client is None:
             client = httpx.Client(
                 base_url=base_url,
-                timeout=httpx.Timeout(
-                    self._config.timeout, connect=self._config.connect_timeout
-                ),
-                # trust_env=False: a local SOCKS proxy inherited from the
-                # ambient environment has hijacked this traffic before.
-                trust_env=self._config.trust_env,
+                **self._client_options(pool),
                 follow_redirects=False,
-                limits=self._pool_limits(pool),
-                http2=self._resolve_http2(self._config.http2),
                 headers={"Accept-Encoding": "identity"},
             )
             self._clients[key] = client
@@ -430,7 +474,10 @@ class Transport:
                 body=raw,
                 retry_after=_parse_retry_after(response.headers.get("Retry-After")),
             )
-        return status_to_error(status)(
+        error_type = (
+            APITimeoutError if path == "/generate" and status == 408 else status_to_error(status)
+        )
+        return error_type(
             message, status=status, category=category, path=path, body=raw
         )
 
@@ -467,13 +514,8 @@ class AsyncTransport(Transport):
         if client is None:
             client = httpx.AsyncClient(
                 base_url=base_url,
-                timeout=httpx.Timeout(
-                    self._config.timeout, connect=self._config.connect_timeout
-                ),
-                trust_env=self._config.trust_env,
+                **self._client_options(pool, asynchronous=True),
                 follow_redirects=False,
-                limits=self._pool_limits(pool),
-                http2=self._resolve_http2(self._config.http2),
                 headers={"Accept-Encoding": "identity"},
             )
             self._clients[key] = client

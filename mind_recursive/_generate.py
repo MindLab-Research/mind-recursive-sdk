@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from ._errors import APIError
+from ._errors import APIError, ServerError
 from ._stream_scores import StreamScores, target_scores, topk_block
 from .types import ModelInput, SampleStreamEvent, SamplingParams
 
@@ -104,8 +104,23 @@ class GenerateStream:
             frame = json.loads(data)
         except ValueError as exc:
             raise self.error("invalid generation JSON") from exc
-        if not isinstance(frame, dict) or "error" in frame:
+        if not isinstance(frame, dict):
             raise self.error("generation failed upstream")
+        if "error" in frame:
+            detail = frame["error"]
+            message = (
+                f"generation failed upstream: {detail.strip()}"
+                if isinstance(detail, str) and detail.strip()
+                else "generation failed upstream"
+            )
+            if frame.get("category") == "server":
+                raise ServerError(
+                    message,
+                    category="server",
+                    path="/generate",
+                    request_id=self.request_id,
+                )
+            raise self.error(message)
         index = frame.get("index", 0 if len(self.sequences) == 1 else None)
         if type(index) is not int or not 0 <= index < len(self.sequences):
             raise self.error("invalid sequence index")

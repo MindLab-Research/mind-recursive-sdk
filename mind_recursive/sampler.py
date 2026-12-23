@@ -16,8 +16,10 @@ from collections.abc import AsyncGenerator, Generator
 from copy import deepcopy
 from typing import Any, Sequence
 
+import httpx
+
 from . import _protocol as P
-from ._errors import ConfigurationError
+from ._errors import APIConnectionError, ConfigurationError
 from ._futures import APIFuture
 from ._generate import GenerateStream, generate_body
 from ._stream_scores import StreamScores
@@ -213,11 +215,24 @@ class Sampler:
             self._service.config.sample_base_url, self.sampling_session_id, body
         ) as response:
             stream = GenerateStream(response, num_samples, scores, len(body["input_ids"]))
-            for line in response.iter_lines():
+            lines = response.iter_lines()
+            for line in lines:
                 yield from stream.feed(line)
                 if stream.done:
+                    # Drain the HTTP/1.1 chunked EOF (0\r\n\r\n) so httpcore/h11
+                    # marks the response complete and returns the socket to the
+                    # keep-alive pool instead of tearing down TCP on every turn.
+                    try:
+                        for _ in lines:
+                            pass
+                    except httpx.HTTPError:
+                        log.debug("post-[DONE] stream drain ended early", exc_info=True)
                     return
-            raise stream.error("stream ended before [DONE]")
+            raise APIConnectionError(
+                "stream ended before [DONE]",
+                path="/generate",
+                request_id=stream.request_id,
+            )
 
     async def sample_stream_async(
         self,
@@ -238,12 +253,25 @@ class Sampler:
             self._service.config.sample_base_url, self.sampling_session_id, body
         ) as response:
             stream = GenerateStream(response, num_samples, scores, len(body["input_ids"]))
-            async for line in response.aiter_lines():
+            lines = response.aiter_lines()
+            async for line in lines:
                 for event in stream.feed(line):
                     yield event
                 if stream.done:
+                    # Drain the HTTP/1.1 chunked EOF (0\r\n\r\n) so httpcore/h11
+                    # marks the response complete and returns the socket to the
+                    # keep-alive pool instead of tearing down TCP on every turn.
+                    try:
+                        async for _ in lines:
+                            pass
+                    except httpx.HTTPError:
+                        log.debug("post-[DONE] stream drain ended early", exc_info=True)
                     return
-            raise stream.error("stream ended before [DONE]")
+            raise APIConnectionError(
+                "stream ended before [DONE]",
+                path="/generate",
+                request_id=stream.request_id,
+            )
 
     def sample(
         self,

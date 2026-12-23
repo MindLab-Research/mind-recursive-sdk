@@ -22,6 +22,7 @@ Precedence for both key and URL: explicit argument > environment.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
@@ -66,6 +67,8 @@ DEFAULT_BASE_URL = "https://mintcn.macaron.xin"
 #: not an API plane and never receives a request. ``MIND_RECURSIVE_WEB_URL``
 #: overrides it for another deployment.
 DEFAULT_WEB_URL = "https://mintrecursive.mindlab.im/v2train/records/sessions/"
+
+DEFAULT_STREAM_READ_TIMEOUT = 180.0
 
 ENV_API_KEY = ENV_API_KEYS[0]
 ENV_BASE_URL = ENV_BASE_URLS[0]
@@ -205,6 +208,17 @@ class Config:
     #: reporter clients set this for the same reason.
     trust_env: bool = False
     http2: bool = False
+    stream_read_timeout: float | None = None
+
+    def __post_init__(self) -> None:
+        idle = self.stream_read_timeout
+        if idle is None:
+            idle = DEFAULT_STREAM_READ_TIMEOUT
+            if self.timeout is not None:
+                idle = min(self.timeout, idle)
+        elif not math.isfinite(idle) or idle <= 0:
+            raise ConfigurationError("stream_read_timeout must be finite and positive")
+        object.__setattr__(self, "stream_read_timeout", idle)
 
     def redacted(self) -> dict[str, str]:
         """Loggable form -- never includes the key."""
@@ -301,6 +315,7 @@ def build_config(
     base_url: str | None = None,
     timeout: float = 600.0,
     connect_timeout: float = 30.0,
+    stream_read_timeout: float | None = None,
     max_retries: int = 3,
     trust_env: bool = False,
     http2: bool | None = None,
@@ -323,6 +338,7 @@ def build_config(
         web_url=resolve_web_url(env),
         timeout=timeout,
         connect_timeout=connect_timeout,
+        stream_read_timeout=stream_read_timeout,
         max_retries=max_retries,
         trust_env=trust_env,
         http2=_resolve_http2(http2, env),

@@ -63,17 +63,16 @@ MindRecursiveError
 
 4xx 不重试。重试预算耗尽后异常才抛给调用方。
 
-future 的 `request_failed` 不自动重试。它表示 HTTP 调用成功但工作失败，例如服务端
-拒绝 Adam 参数：
+future 的 `request_failed` 不自动重试。它表示 HTTP 调用成功但工作失败，例如所选模型后端不支持某种损失函数：
 
 ```python
 from mind_recursive import RequestFailedError
 
 try:
-    trainer.optim_step(mr.AdamParams(beta2=0.95)).result()
+    trainer.forward_backward(batch, loss_fn="ppo").result()
 except RequestFailedError as exc:
     print(exc.category, exc.error)
-    # server UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, ...
+    # server UNSUPPORTED: loss_fn 'ppo' is not supported by this backend
 ```
 
 `RequestFailedError` 携带服务端原文、`category` 和 `request_id`。这里的 `request_id` 是用于轮询的异步任务号。

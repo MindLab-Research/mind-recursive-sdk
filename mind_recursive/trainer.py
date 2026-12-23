@@ -10,10 +10,9 @@ protobuf and may be zstd-compressed when the server's ``client/config`` says so.
 chunk) and ``fwdbwd_max_chunk_bytes_count`` (bytes per chunk). A batch larger
 than either budget is split and the per-chunk metrics are recombined.
 
-**Adam parameters.** The LoRA FSDP2 backend accepts one set and rejects anything
-else with ``UNSUPPORTED: FSDP2 requires beta1=0.9, beta2=0.999, eps=1e-8 and
-lora_plus_ratio=1``. Our defaults are those values, so a caller who only sets
-a learning rate cannot trip it.
+**Adam parameters.** :class:`~mind_recursive.types.AdamParams` validates
+``torch.optim.AdamW`` parameter bounds locally and forwards all six fields
+unchanged on every ``optim_step``.
 """
 
 from __future__ import annotations
@@ -665,8 +664,8 @@ class LoraTrainer:
             adam_params: legacy keyword alias for the same value. Passing both
                 raises, matching upstream.
 
-        Defaults satisfy LoRA FSDP2 constraints. Full training uses the
-        model's server-side validation. Overrides are sent as given.
+        All six :class:`~mind_recursive.types.AdamParams` fields are forwarded
+        as given; backend-specific constraints are validated server-side.
 
         Returns:
             A future resolving to the server's response (carries ``grad_norm``
@@ -682,16 +681,6 @@ class LoraTrainer:
                 "mind_recursive supports AdamParams only; a non-Adam optimizer has no "
                 "wire representation in this SDK"
             )
-        violations = {} if self._full_training else params.violations()
-        if violations:
-            detail = ", ".join(
-                f"{name}={given!r} (backend requires {required!r})"
-                for name, (given, required) in violations.items()
-            )
-            log.warning(
-                "optim_step Adam parameters will be rejected by the backend: %s", detail
-            )
-
         wire_params = params.to_wire()
         request_id = self._submit_ordered(
             P.PATH_OPTIM_STEP,

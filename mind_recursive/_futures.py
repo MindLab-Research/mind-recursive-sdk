@@ -18,7 +18,7 @@ Polling resolves to one of three things:
   distinguishes a working queue from one paused on capacity or rate limit;
 * a ``request_failed`` envelope -- the work failed, surfaced as
   :class:`RequestFailedError` with the server's category and message. This is
-  how backend constraints arrive, e.g. the FSDP2 Adam-parameter rejection;
+  how backend execution failures and unsupported-capability errors arrive;
 * a real payload, JSON or protobuf depending on the request.
 
 ``APIFuture.result()`` hides the polling but never hides those outcomes.

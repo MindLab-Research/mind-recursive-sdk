@@ -125,6 +125,7 @@ ServiceClient(
     base_url: str | None = None,
     timeout: float = 600.0,
     connect_timeout: float = 30.0,
+    stream_read_timeout: float | None = None,
     max_retries: int = 3,
     heartbeat_seconds: float = 10.0,
     name: str | None = None,
@@ -328,6 +329,8 @@ AdamParams(
     grad_clip_norm=0.0,
 )
 ```
+
+参数范围遵循 `torch.optim.AdamW`：全部字段须为有限实数，且 `learning_rate >= 0`、`0 <= beta1 < 1`、`0 <= beta2 < 1`、`eps >= 0`、`weight_decay >= 0`；`grad_clip_norm <= 0` 表示禁用梯度裁剪。
 
 ### LoraConfig
 

@@ -33,6 +33,7 @@ sc = mr.ServiceClient(
     base_url=None,
     timeout=600.0,
     connect_timeout=30.0,
+    stream_read_timeout=None,
     max_retries=3,
     heartbeat_seconds=10.0,
     client_id=None,
@@ -49,6 +50,7 @@ sc = mr.ServiceClient(
 | `base_url` | 服务 origin；默认读 `MIND_RECURSIVE_BASE_URL`，都不设时用正式环境 |
 | `timeout` | 数据面单请求超时，默认 600 秒 |
 | `connect_timeout` | 建连超时，默认 30 秒 |
+| `stream_read_timeout` | 仅用于流式采样。等待响应数据的最长空闲时间，单位为秒，默认取 `timeout` 和 180 中的较小值。 |
 | `max_retries` | 可重试失败（连接错误、429、5xx）的重试次数 |
 | `heartbeat_seconds` | session 保活间隔，默认 10 秒 |
 | `client_id` | 关联同一进程多个 session 的标签，写进 `create_session` |

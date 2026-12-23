@@ -311,6 +311,9 @@ class ServiceClient(CheckpointClient):
             suffix. Falls back to ``MIND_RECURSIVE_BASE_URL``, then the
             production default.
         timeout: per-request timeout in seconds for the data plane.
+        stream_read_timeout: seconds to wait for the next response bytes in
+            sample_stream and sample_stream_async, including the first read.
+            Defaults to min(timeout, 180). Fleet heartbeats reset this timer.
         max_retries: retries for retryable failures (transport, 429, 5xx).
         heartbeat_seconds: session keep-alive interval.
         name: human-readable name for this session, shown as the title of
@@ -340,6 +343,7 @@ class ServiceClient(CheckpointClient):
         base_url: str | None = None,
         timeout: float = 600.0,
         connect_timeout: float = 30.0,
+        stream_read_timeout: float | None = None,
         max_retries: int = 3,
         heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
         name: str | None = None,
@@ -355,6 +359,7 @@ class ServiceClient(CheckpointClient):
             base_url=base_url,
             timeout=timeout,
             connect_timeout=connect_timeout,
+            stream_read_timeout=stream_read_timeout,
             max_retries=max_retries,
             trust_env=trust_env,
             http2=http2,
