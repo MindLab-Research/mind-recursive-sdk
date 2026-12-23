@@ -13,7 +13,11 @@ from ._errors import MindRecursiveError
 
 def training_request(config: Config, base: str, path: str) -> tuple[str, bool]:
     is_training = base in (
-        config.train_base_url, config.service_train_base_url, config.session_base_url,
+        config.train_base_url,
+        config.service_train_base_url,
+        config.session_base_url,
+        config.sample_base_url,
+        config.service_sample_base_url,
     ) or (base == config.service_base_url and path == "/retrieve_future")
     if not is_training:
         return path, False
@@ -30,6 +34,8 @@ def annotate(
     path: str = "",
     headers: dict[str, str] | None = None,
     future: str | None = None,
+    operation: str | None = None,
+    include_status: bool = True,
 ) -> None:
     sent = httpx.Headers(headers)
     received = httpx.Headers()
@@ -44,7 +50,7 @@ def annotate(
             base = str(request.url)
             path = path or request.url.path
 
-    op = path.split("?", 1)[0].rsplit("/", 1)[-1] or "unknown"
+    op = operation or path.split("?", 1)[0].rsplit("/", 1)[-1] or "unknown"
     gateway = (received.get("X-Gateway-Request-ID") or "").strip() or None
     trace_id = (received.get("X-Trace-Id") or "").strip() or None
     if trace_id is None:
@@ -57,11 +63,16 @@ def annotate(
             else:
                 trace_id = parts[1].lower()
 
+    status = (
+        response.status_code
+        if include_status and response is not None
+        else None
+    )
     summary: dict[str, str | int | None] = {
         "site": urlsplit(base).hostname,
         "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
         "operation": op,
-        "status": response.status_code if response is not None else None,
+        "status": status,
         "future_id": future,
     }
     vars(error).update(

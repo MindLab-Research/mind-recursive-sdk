@@ -366,6 +366,7 @@ class Sampler:
             self._service.resolver(
                 base_url=self._service.config.sample_base_url,
                 accept=P.PROTO_CONTENT_TYPE,
+                operation="asample",
             ),
             P.parse_sample_response,
         )
@@ -413,6 +414,7 @@ class Sampler:
         return await self._service.async_resolver(
             base_url=self._service.config.sample_base_url,
             accept=P.PROTO_CONTENT_TYPE,
+            operation="asample",
         ).resolve(request_id, timeout=None, parse=P.parse_sample_response)
 
     async def compute_logprobs_async(

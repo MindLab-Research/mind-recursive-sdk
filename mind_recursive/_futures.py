@@ -111,20 +111,42 @@ def _decode_poll(result: _PollResult) -> tuple[dict[str, Any] | bytes, str | Non
     return result, result.get("type")
 
 
-def _parse_poll(result: _PollResult, request_id: str, parse: Callable[..., T], *args: Any) -> T:
+def _parse_poll(
+    result: _PollResult,
+    request_id: str,
+    operation: str | None,
+    parse: Callable[..., T],
+    *args: Any,
+) -> T:
     try:
         return parse(*args)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, ConfigurationError) as error:
         if isinstance(result, httpx.Response):
-            annotate(error, result, path="/retrieve_future", future=request_id)
+            annotate(
+                error,
+                result,
+                path="/retrieve_future",
+                future=request_id,
+                operation=operation,
+            )
         raise
 
 
 def _poll_error(
-    result: _PollResult, error: RequestFailedError | FutureTimeoutError,
+    result: _PollResult,
+    error: RequestFailedError | FutureTimeoutError,
+    *,
+    operation: str | None = None,
 ) -> RequestFailedError | FutureTimeoutError:
     if isinstance(result, httpx.Response):
-        annotate(error, result, path="/retrieve_future", future=error.request_id)
+        annotate(
+            error,
+            result,
+            path="/retrieve_future",
+            future=error.request_id,
+            operation=operation,
+            include_status=False,
+        )
     return error
 
 
@@ -150,10 +172,12 @@ class FutureResolver:
         *,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        operation: str | None = None,
     ) -> None:
         self._poll = poll
         self._sleep = sleep
         self._clock = clock
+        self._operation = operation
 
     def resolve(
         self,
@@ -181,23 +205,33 @@ class FutureResolver:
 
         while True:
             result = self._poll(request_id)
-            payload, kind = _parse_poll(result, request_id, _decode_poll, result)
+            payload, kind = _parse_poll(
+                result, request_id, self._operation, _decode_poll, result
+            )
 
             # Protobuf bodies are never envelopes; a binary body is the result.
             if isinstance(payload, bytes):
-                return _parse_poll(result, request_id, parse, payload)
+                return _parse_poll(result, request_id, self._operation, parse, payload)
 
             if kind == "try_again":
                 queue_state = payload.get("queue_state") or queue_state
             elif kind == "request_failed" or (
                 "error" in payload and "category" in payload
             ):
-                raise _poll_error(result, _request_failure(payload, request_id))
+                raise _poll_error(
+                    result,
+                    _request_failure(payload, request_id),
+                    operation=self._operation,
+                )
             else:
-                return _parse_poll(result, request_id, parse, payload)
+                return _parse_poll(result, request_id, self._operation, parse, payload)
 
             if timeout is not None and self._clock() - started >= timeout:
-                raise _poll_error(result, FutureTimeoutError(request_id, timeout, queue_state))
+                raise _poll_error(
+                    result,
+                    FutureTimeoutError(request_id, timeout, queue_state),
+                    operation=self._operation,
+                )
 
             # An active queue already waited on the server's 30s long-poll window,
             # so renew immediately; back off only when paused or indeterminate.
@@ -209,7 +243,11 @@ class FutureResolver:
             if timeout is not None:
                 remaining = timeout - (self._clock() - started)
                 if remaining <= 0:
-                    raise _poll_error(result, FutureTimeoutError(request_id, timeout, queue_state))
+                    raise _poll_error(
+                        result,
+                        FutureTimeoutError(request_id, timeout, queue_state),
+                        operation=self._operation,
+                    )
                 delay = min(delay, remaining)
             self._sleep(delay)
             attempt += 1
@@ -224,10 +262,12 @@ class AsyncFutureResolver:
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
+        operation: str | None = None,
     ) -> None:
         self._poll = poll
         self._sleep = sleep
         self._clock = clock
+        self._operation = operation
 
     async def resolve(
         self,
@@ -242,21 +282,31 @@ class AsyncFutureResolver:
 
         while True:
             result = await self._poll(request_id)
-            payload, kind = _parse_poll(result, request_id, _decode_poll, result)
+            payload, kind = _parse_poll(
+                result, request_id, self._operation, _decode_poll, result
+            )
             if isinstance(payload, bytes):
-                return _parse_poll(result, request_id, parse, payload)
+                return _parse_poll(result, request_id, self._operation, parse, payload)
 
             if kind == "try_again":
                 queue_state = payload.get("queue_state") or queue_state
             elif kind == "request_failed" or (
                 "error" in payload and "category" in payload
             ):
-                raise _poll_error(result, _request_failure(payload, request_id))
+                raise _poll_error(
+                    result,
+                    _request_failure(payload, request_id),
+                    operation=self._operation,
+                )
             else:
-                return _parse_poll(result, request_id, parse, payload)
+                return _parse_poll(result, request_id, self._operation, parse, payload)
 
             if timeout is not None and self._clock() - started >= timeout:
-                raise _poll_error(result, FutureTimeoutError(request_id, timeout, queue_state))
+                raise _poll_error(
+                    result,
+                    FutureTimeoutError(request_id, timeout, queue_state),
+                    operation=self._operation,
+                )
 
             if queue_state == "active":
                 attempt = 0
@@ -266,7 +316,11 @@ class AsyncFutureResolver:
             if timeout is not None:
                 remaining = timeout - (self._clock() - started)
                 if remaining <= 0:
-                    raise _poll_error(result, FutureTimeoutError(request_id, timeout, queue_state))
+                    raise _poll_error(
+                        result,
+                        FutureTimeoutError(request_id, timeout, queue_state),
+                        operation=self._operation,
+                    )
                 delay = min(delay, remaining)
             await self._sleep(delay)
             attempt += 1

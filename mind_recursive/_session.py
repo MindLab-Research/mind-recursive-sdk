@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -180,7 +181,9 @@ class Heartbeat:
 
     def _run(self) -> None:
         # Wait first: the session was just created, so it is already fresh.
-        while not self._stop.wait(self._interval):
+        wait = self._interval
+        while not self._stop.wait(wait):
+            started = time.monotonic()
             try:
                 self._beat()
                 self._consecutive_failures = 0
@@ -199,6 +202,9 @@ class Heartbeat:
                     self._consecutive_failures,
                     exc,
                 )
+            elapsed = time.monotonic() - started
+            floor = min(self._interval, 1.0) if self._consecutive_failures else 0.0
+            wait = max(floor, self._interval - elapsed)
 
     def stop(self, timeout: float = 2.0) -> None:
         """Stop beating and join the thread.

@@ -420,7 +420,10 @@ class LoraTrainer:
             forward_only,
             parallel=parallel,
         )
-        resolver = self._service.resolver(accept=P.PROTO_CONTENT_TYPE)
+        resolver = self._service.resolver(
+            accept=P.PROTO_CONTENT_TYPE,
+            operation="forward" if forward_only else "forward_backward",
+        )
         if len(request_ids) == 1:
             return APIFuture(
                 request_ids[0],
@@ -691,7 +694,11 @@ class LoraTrainer:
                 "type": "optim_step",
             },
         )
-        return APIFuture(request_id, self._service.resolver(), P.parse_optim_step)
+        return APIFuture(
+            request_id,
+            self._service.resolver(operation="optim_step"),
+            P.parse_optim_step,
+        )
 
     # -- weights --------------------------------------------------------------
     def _save(
@@ -790,7 +797,7 @@ class LoraTrainer:
 
         return _ArtifactFuture(
             request_id,
-            self._service.resolver(),
+            self._service.resolver(operation=endpoint.lstrip("/")),
             P.parse_weights_path,
             _report_saved,
         )
@@ -908,7 +915,7 @@ class LoraTrainer:
 
         return _LoadFuture(
             request_id,
-            self._service.resolver(),
+            self._service.resolver(operation="load_weights"),
             P.parse_load_weights,
             _report_loaded,
         )
@@ -1053,7 +1060,7 @@ class LoraTrainer:
         )
         model_path = APIFuture(
             request_id,
-            self._service.resolver(),
+            self._service.resolver(operation="save_weights_for_sampler"),
             P.parse_weights_path,
         ).result()
         return self.create_sampler(
@@ -1145,7 +1152,10 @@ class LoraTrainer:
         finally:
             self._finish_turn(seqs[-1])
 
-        resolver = self._service.async_resolver(accept=P.PROTO_CONTENT_TYPE)
+        resolver = self._service.async_resolver(
+            accept=P.PROTO_CONTENT_TYPE,
+            operation="forward" if forward_only else "forward_backward",
+        )
         if parallel or len(request_ids) == 1:
             parts = list(
                 await asyncio.gather(
@@ -1240,7 +1250,7 @@ class LoraTrainer:
                 "type": "optim_step",
             },
         )
-        return await self._service.async_resolver().resolve(
+        return await self._service.async_resolver(operation="optim_step").resolve(
             request_id, timeout=None, parse=P.parse_optim_step
         )
 
@@ -1295,7 +1305,9 @@ class LoraTrainer:
             return body
 
         request_id = await self._asubmit_ordered(endpoint, _build_save_body)
-        path = await self._service.async_resolver().resolve(
+        path = await self._service.async_resolver(
+            operation=endpoint.lstrip("/")
+        ).resolve(
             request_id, timeout=None, parse=P.parse_weights_path
         )
         artifact_type = "checkpoint" if train_state else "sampler_weights"
@@ -1382,7 +1394,7 @@ class LoraTrainer:
                 "type": "load_weights",
             },
         )
-        value = await self._service.async_resolver().resolve(
+        value = await self._service.async_resolver(operation="load_weights").resolve(
             request_id, timeout=None, parse=P.parse_load_weights
         )
         await self._service._report_event_async(
@@ -1477,7 +1489,9 @@ class LoraTrainer:
                 "type": "save_weights_for_sampler",
             },
         )
-        model_path = await self._service.async_resolver().resolve(
+        model_path = await self._service.async_resolver(
+            operation="save_weights_for_sampler"
+        ).resolve(
             request_id, timeout=None, parse=P.parse_weights_path
         )
         return await self.create_sampler_async(

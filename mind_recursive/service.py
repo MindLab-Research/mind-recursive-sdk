@@ -372,8 +372,8 @@ class ServiceClient(CheckpointClient):
         self._heartbeat_seconds = heartbeat_seconds
         self._name = name
         self._async_transport: AsyncTransport | None = None
+        self._async_loop: asyncio.AbstractEventLoop | None = None
         self._async_lock = threading.Lock()
-        self._async_heartbeat_task: asyncio.Task[None] | None = None
         self._client_id = client_id
 
         self._lock = threading.RLock()
@@ -560,7 +560,7 @@ class ServiceClient(CheckpointClient):
             P.PATH_HEARTBEAT.format(session_id=session_id),
             {"session_id": session_id},
             # A heartbeat that outlives its own interval is worthless.
-            timeout=min(self._heartbeat_seconds, 30.0),
+            timeout=min(self._heartbeat_seconds, 10.0),
             max_retries=2,
             pool="heartbeat",
             base_url=self._config.session_base_url,
@@ -839,7 +839,10 @@ class ServiceClient(CheckpointClient):
         )
         sampling_session_id, fleet_model_id = APIFuture(
             request_id,
-            self.resolver(base_url=self._config.service_base_url),
+            self.resolver(
+                base_url=self._config.service_base_url,
+                operation="create_sampling_session",
+            ),
             P.parse_sampler_binding,
         ).result()
         # Only a resolved sampler is reported, so a deployment that never came
@@ -1081,7 +1084,8 @@ class ServiceClient(CheckpointClient):
             base_url=self._config.service_sample_base_url,
         )
         sampling_session_id, fleet_model_id = await self.async_resolver(
-            base_url=self._config.service_base_url
+            base_url=self._config.service_base_url,
+            operation="create_sampling_session",
         ).resolve(request_id, timeout=None, parse=P.parse_sampler_binding)
         await self._report_lifecycle_async(
             _sampler_lifecycle(
@@ -1273,6 +1277,7 @@ class ServiceClient(CheckpointClient):
         *,
         base_url: str | None = None,
         accept: str = JSON_CONTENT_TYPE,
+        operation: str | None = None,
     ) -> FutureResolver:
         """A resolver bound to one plane's ``retrieve_future``.
 
@@ -1292,7 +1297,8 @@ class ServiceClient(CheckpointClient):
         return FutureResolver(
             lambda request_id: self._poll_future(
                 request_id, base_url=base, path=path, accept=accept
-            )
+            ),
+            operation=operation,
         )
 
     def _poll_future(
@@ -1331,65 +1337,38 @@ class ServiceClient(CheckpointClient):
         """The lazy async twin of :attr:`transport`.
 
         Created on first async call inside the running event loop; the session
-        itself was opened by the constructor over the sync transport.
+        itself and its background heartbeat thread stay on the sync transport so
+        synchronous work on the event loop thread cannot starve session keep-alive.
         """
         if self._closed:
             raise SessionClosedError("this ServiceClient has been closed")
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._async_lock:
-            if self._async_transport is None:
+            stale_loop = (
+                self._async_loop is not None
+                and (
+                    self._async_loop.is_closed()
+                    or (loop is not None and loop is not self._async_loop)
+                )
+            )
+            if self._async_transport is None or stale_loop:
                 transport = AsyncTransport(self._config)
                 transport.on_retry = self._on_retry
                 self._async_transport = transport
-            if self._async_heartbeat_task is None and self._heartbeat is not None:
-                # From the first async call on, the heartbeat belongs to the
-                # event loop instead of a background thread.
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:  # pragma: no cover - async methods run in a loop
-                    pass
-                else:
-                    self._heartbeat.stop()
-                    self._heartbeat = None
-                    self._async_heartbeat_task = loop.create_task(
-                        self._async_heartbeat_loop()
-                    )
+                self._async_loop = loop
+            elif self._async_loop is None and loop is not None:
+                self._async_loop = loop
             return self._async_transport
-
-    async def _async_heartbeat_loop(self) -> None:
-        failures = 0
-        try:
-            while not self._closed:
-                await asyncio.sleep(self._heartbeat_seconds)
-                session_id = self._session_id
-                if session_id is None:
-                    return
-                try:
-                    await self.async_transport.request(
-                        "POST",
-                        P.PATH_HEARTBEAT.format(session_id=session_id),
-                        base_url=self._config.session_base_url,
-                        pool="heartbeat",
-                        json_body={"session_id": session_id},
-                        timeout=min(self._heartbeat_seconds, 30.0),
-                        max_retries=2,
-                        extra_headers=self._headers(),
-                    )
-                    failures = 0
-                except GoneError as exc:
-                    self._on_heartbeat_failure(exc, failures, terminal=True)
-                    return
-                except Exception as exc:  # noqa: BLE001 - a heartbeat must not crash
-                    failures += 1
-                    self._on_heartbeat_failure(exc, failures, terminal=False)
-                    log.warning("async session heartbeat failed: %s", exc)
-        except asyncio.CancelledError:  # pragma: no cover - normal shutdown
-            return
 
     def async_resolver(
         self,
         *,
         base_url: str | None = None,
         accept: str = JSON_CONTENT_TYPE,
+        operation: str | None = None,
     ) -> AsyncFutureResolver:
         """Async twin of :meth:`resolver`."""
         base = base_url or self._config.train_base_url
@@ -1402,7 +1381,8 @@ class ServiceClient(CheckpointClient):
         return AsyncFutureResolver(
             lambda request_id: self._apoll_future(
                 request_id, base_url=base, path=path, accept=accept
-            )
+            ),
+            operation=operation,
         )
 
     async def _apoll_future(
@@ -1517,17 +1497,18 @@ class ServiceClient(CheckpointClient):
             self._closed = True
             heartbeat, self._heartbeat = self._heartbeat, None
             session_id, self._session_id = self._session_id, None
-        transport = self._async_transport or AsyncTransport(self._config)
-        if self._async_heartbeat_task is not None:
-            task, self._async_heartbeat_task = self._async_heartbeat_task, None
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        running_loop = asyncio.get_running_loop()
+        with self._async_lock:
+            async_transport, self._async_transport = self._async_transport, None
+            async_loop, self._async_loop = self._async_loop, None
         if heartbeat is not None:
-            heartbeat.stop()
+            await asyncio.to_thread(heartbeat.stop)
         await asyncio.to_thread(self._reporter.close)
+        reusable = async_transport is not None and (
+            async_loop is None or (not async_loop.is_closed() and async_loop is running_loop)
+        )
+        transport = async_transport if reusable else AsyncTransport(self._config)
+        assert transport is not None
         if session_id is not None:
             try:
                 await transport.request(
@@ -1543,8 +1524,12 @@ class ServiceClient(CheckpointClient):
             except Exception as exc:  # noqa: BLE001 - best effort, like close()
                 log.debug("finishing session %s failed: %s", session_id, exc)
         await transport.aclose()
-        self._async_transport = None
-        self._transport.close()
+        if async_transport is not None and not reusable:
+            try:
+                await async_transport.aclose()
+            except RuntimeError:
+                pass
+        await asyncio.to_thread(self._transport.close)
 
     aclose = close_async
 
@@ -1665,7 +1650,10 @@ class ServiceClient(CheckpointClient):
         request_id = self._submit_on(
             path, body, base_url=self._config.service_train_base_url
         )
-        model_id = self.resolver(base_url=self._config.service_base_url).resolve(
+        model_id = self.resolver(
+            base_url=self._config.service_base_url,
+            operation=path.lstrip("/"),
+        ).resolve(
             request_id, timeout=None, parse=P.parse_model_id
         )
         info = None
@@ -1685,7 +1673,8 @@ class ServiceClient(CheckpointClient):
             path, body, base_url=self._config.service_train_base_url
         )
         model_id = await self.async_resolver(
-            base_url=self._config.service_base_url
+            base_url=self._config.service_base_url,
+            operation=path.lstrip("/"),
         ).resolve(request_id, timeout=None, parse=P.parse_model_id)
         info = None
         if path == P.PATH_CREATE_MODEL_FROM_STATE and (not lora_only or "base_model" not in body):
@@ -1812,6 +1801,9 @@ class ServiceClient(CheckpointClient):
                 )
             except Exception as exc:  # noqa: BLE001
                 log.debug("finishing session %s failed: %s", session_id, exc)
+        with self._async_lock:
+            self._async_transport = None
+            self._async_loop = None
         self._transport.close()
         return _CompletedFuture()
 

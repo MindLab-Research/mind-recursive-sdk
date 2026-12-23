@@ -178,8 +178,12 @@ class RequestFailedError(MindRecursiveError):
     """
 
     def __init__(
-        self, error: str, *, category: str | None = None,
-        request_id: str | None = None, code: int | None = None,
+        self,
+        error: str,
+        *,
+        category: str | None = None,
+        request_id: str | None = None,
+        code: int | None = None,
     ):
         self.code = code
         super().__init__(error)
@@ -189,9 +193,11 @@ class RequestFailedError(MindRecursiveError):
 
     def __str__(self) -> str:
         prefix = f"[{self.category}] " if self.category else ""
+        code = f" code={self.code}" if self.code is not None else ""
+        if self.diagnostic_details:
+            return f"{prefix}{self.error}{code} ({self.diagnostic_details})"
         suffix = f" (request_id={self.request_id})" if self.request_id else ""
-        details = f" ({self.diagnostic_details})" if self.diagnostic_details else ""
-        return f"{prefix}{self.error}{suffix}{details}"
+        return f"{prefix}{self.error}{code}{suffix}"
 
 
 class FutureTimeoutError(MindRecursiveError):

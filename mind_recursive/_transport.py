@@ -28,6 +28,7 @@ import os
 import random
 import secrets
 import socket
+import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -136,6 +137,7 @@ class Transport:
         self._config = config
         self._user_agent = user_agent or SDK_VERSION
         self._clients: dict[str, httpx.Client] = {}
+        self._clients_lock = threading.Lock()
         self._closed = False
         #: Called just before a retry sleeps. Reporting uses this to record
         #: ``upstream.retrying``; the hook is best-effort by construction, so a
@@ -210,13 +212,14 @@ class Transport:
     def _client_options(self, pool: str, *, asynchronous: bool = False) -> dict[str, Any]:
         config = self._config
         stream = pool == "sample-stream"
+        keepalive = stream or pool == "heartbeat"
         options: dict[str, Any] = {
             "limits": self._pool_limits(pool),
             "http2": self._resolve_http2(config.http2),
             "trust_env": config.trust_env,
         }
         # An explicit HTTPX transport disables environment proxy discovery.
-        if stream and not config.trust_env:
+        if keepalive and not config.trust_env:
             transport = httpx.AsyncHTTPTransport if asynchronous else httpx.HTTPTransport
             options["transport"] = transport(
                 **options, socket_options=_tcp_keepalive_socket_options()
@@ -230,19 +233,20 @@ class Transport:
 
     def _client(self, pool: str, base_url: str) -> httpx.Client:
         """Keep training, heartbeat, reporting, streams, and control in separate pools."""
-        if self._closed:
-            raise RuntimeError("transport is closed")
         key = f"{pool}:{base_url}"
-        client = self._clients.get(key)
-        if client is None:
-            client = httpx.Client(
-                base_url=base_url,
-                **self._client_options(pool),
-                follow_redirects=False,
-                headers={"Accept-Encoding": "identity"},
-            )
-            self._clients[key] = client
-        return client
+        with self._clients_lock:
+            if self._closed:
+                raise RuntimeError("transport is closed")
+            client = self._clients.get(key)
+            if client is None:
+                client = httpx.Client(
+                    base_url=base_url,
+                    **self._client_options(pool),
+                    follow_redirects=False,
+                    headers={"Accept-Encoding": "identity"},
+                )
+                self._clients[key] = client
+            return client
 
     # -- requests -------------------------------------------------------------
     def request(
@@ -305,7 +309,7 @@ class Transport:
         budget = self._config.max_retries if max_retries is None else max_retries
         client = self._client(pool, base_url)
         request_timeout = (
-            httpx.Timeout(timeout, connect=self._config.connect_timeout)
+            httpx.Timeout(timeout, connect=min(self._config.connect_timeout, timeout))
             if timeout is not None
             else httpx.USE_CLIENT_DEFAULT
         )
@@ -456,10 +460,9 @@ class Transport:
             message = snippet or f"HTTP {response.status_code}"
 
         status = response.status_code
-        if status == 404:
-            # The single most common 404 is a base URL carrying the old plane
-            # suffix or a full endpoint, not an absent resource. Say so, since
-            # the bare status sends people hunting the wrong problem.
+        if status == 404 and category is None:
+            # The single most common unrouted 404 is a base URL carrying an old
+            # plane suffix or full endpoint rather than an absent resource.
             message = (
                 f"{message} -- check the base URL is the relay origin; the SDK "
                 f"appends the fixed /api/mindrsi/v1 root itself "
@@ -483,10 +486,12 @@ class Transport:
 
     # -- lifecycle ------------------------------------------------------------
     def close(self) -> None:
-        for client in self._clients.values():
+        with self._clients_lock:
+            self._closed = True
+            clients = list(self._clients.values())
+            self._clients.clear()
+        for client in clients:
             client.close()
-        self._clients.clear()
-        self._closed = True
 
     def __enter__(self) -> Transport:
         return self
@@ -576,7 +581,7 @@ class AsyncTransport(Transport):
         budget = self._config.max_retries if max_retries is None else max_retries
         client = self._client(pool, base_url)
         request_timeout = (
-            httpx.Timeout(timeout, connect=self._config.connect_timeout)
+            httpx.Timeout(timeout, connect=min(self._config.connect_timeout, timeout))
             if timeout is not None
             else httpx.USE_CLIENT_DEFAULT
         )

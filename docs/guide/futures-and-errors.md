@@ -75,11 +75,11 @@ except RequestFailedError as exc:
     # server UNSUPPORTED: loss_fn 'ppo' is not supported by this backend
 ```
 
-`RequestFailedError` 携带服务端原文、`category` 和 `request_id`。这里的 `request_id` 是用于轮询的异步任务号。
+`RequestFailedError` 携带服务端原文、`category`、`request_id` 和可选业务码 `code`。这里的 `request_id` 是用于轮询的异步任务号。
 
 ## 训练请求排障
 
-训练接口抛出的 `MindRecursiveError` 保留原始错误文案，并在末尾附带诊断信息（`site`、UTC `timestamp`、`operation`、`status`，轮询场景还会包含 `future_id` 和请求号）；非 SDK 异常通过 `Exception.__notes__` 附加同一摘要。摘要最多展示一个请求号，按以下顺序选择：
+训练与采样接口抛出的 `MindRecursiveError` 保留原始错误文案，并在末尾附带诊断信息（`site`、UTC `timestamp`、`operation`，HTTP 请求失败包含 `status`，异步 future 失败或超时标注实际提交的 `operation` 与 `future_id` 及请求号，不再附加轮询接口自身的 HTTP `200`/`408` 状态码）；非 SDK 异常通过 `Exception.__notes__` 附加同一摘要。摘要最多展示一个请求号，按以下顺序选择：
 
 1. `gateway_request_id`：定位最后一次到达网关的请求。每次传输重试都有独立的网关号；网络超时未收到响应时，SDK 不会沿用前一次响应的网关号。
 2. `trace_id`：没有可用网关号（如超时或连接中断）时展示本地发送的 W3C `traceparent` 中的 `trace_id`，用于串联同一次调用的多次重试。

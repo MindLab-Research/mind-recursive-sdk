@@ -410,7 +410,7 @@ MindRecursiveError
 └── SessionClosedError
 ```
 
-`APIError` 属性：`status`、`category`、`path`、`body`。
+`APIError` 属性：`status`、`category`、`path`、`body`、`retryable`。
 `RequestFailedError` 提供 `error`、`category`、`request_id` 与可选整数 `code`。旧服务未提供业务码时，`code` 为 `None`。
 
 `UserClient.deployments.create/start` 的提交拒绝抛出 `APIError`。同步和异步 `create_sampler` 的部署拒绝通过 future 抛出 `RequestFailedError`。两者均可检查 `.code`。以下两种情况都会结束本次提交，提示「当前模型暂时无法部署，请联系销售。」请在配置变更后再提交。
