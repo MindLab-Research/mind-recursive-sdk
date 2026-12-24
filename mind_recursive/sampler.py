@@ -10,16 +10,27 @@ The sampling plane supports both future-based sampling and native token streams.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections.abc import AsyncGenerator, Generator
+from concurrent.futures import CancelledError, Future
 from copy import deepcopy
+from dataclasses import replace
+from hashlib import blake2b
 from typing import Any, Sequence
 
 import httpx
 
 from . import _protocol as P
-from ._errors import APIConnectionError, ConfigurationError
+from ._errors import (
+    APIConnectionError,
+    ConfigurationError,
+    FutureTimeoutError,
+    PartialSamplingError,
+    RequestFailedError,
+    SessionClosedError,
+)
 from ._futures import APIFuture
 from ._generate import GenerateStream, generate_body
 from ._stream_scores import StreamScores
@@ -28,6 +39,80 @@ from .types import ModelInput, SampleResponse, SampleStreamEvent, SamplingParams
 __all__ = ["Sampler"]
 
 log = logging.getLogger("mind_recursive.sampler")
+
+
+def _child_body(body: dict[str, Any], index: int) -> dict[str, Any]:
+    """Keep retry identities stable even when callers supply consecutive turn IDs."""
+    # Fleet keys jobs by (sampling_session_id, seq_id). Use the high half of
+    # positive int64 for split jobs, away from the ordinary 0, 1, ... counter.
+    key = f"{body['seq_id']}:{index}".encode()
+    seq_id = (int.from_bytes(blake2b(key, digest_size=8).digest()) >> 2) | (1 << 62)
+    params = body["sampling_params"]
+    if "seed" in params:
+        # Wrap at the signed int64 boundary without changing a negative seed at slot 0.
+        seed = (params["seed"] + index + (1 << 63)) % (1 << 64) - (1 << 63)
+        params = {**params, "seed": seed}
+    return {**body, "num_samples": 1, "seq_id": seq_id, "sampling_params": params}
+
+
+def _merge_samples(results: Sequence[SampleResponse | BaseException]) -> SampleResponse:
+    """Keep the first successful prompt metadata and all complete sequences."""
+    indices = []
+    failures: dict[int, Exception] = {}
+    sequences = []
+    first = None
+    for index, result in enumerate(results):
+        if isinstance(result, Exception):
+            failures[index] = result
+        elif isinstance(result, BaseException):
+            raise result  # Cancellation must not become a partial success.
+        elif len(result.sequences) != 1:
+            failures[index] = ConfigurationError(
+                f"expected one sequence for sample {index}, got {len(result.sequences)}"
+            )
+        else:
+            if first is None:
+                first = result
+            indices.append(index)
+            sequences.append(result.sequences[0])
+
+    if first is None:
+        cause = failures[0]
+        if isinstance(cause, RequestFailedError):
+            raise cause
+        raise RequestFailedError(f"all {len(results)} samples failed: {cause}") from cause
+
+    response = replace(first, sequences=sequences)
+    if failures:
+        raise PartialSamplingError(
+            partial_response=response,
+            successful_indices=indices,
+            failures=failures,
+            num_samples=len(results),
+        )
+    return response
+
+
+class _SampleFuture(APIFuture[SampleResponse]):
+    """Wait on the original background job, even after a caller timeout."""
+
+    def __init__(self, request_id: str, job: Future[SampleResponse]) -> None:
+        self._request_id = request_id
+        self._job = job
+        self._done = False
+
+    def result(self, timeout: float | None = None) -> SampleResponse:
+        try:
+            # exception() distinguishes a caller timeout from a job raising TimeoutError.
+            self._job.exception(timeout)
+        except TimeoutError:
+            assert timeout is not None
+            raise FutureTimeoutError(self.request_id, timeout) from None
+        except CancelledError as exc:
+            self._done = True
+            raise SessionClosedError("sampling cancelled on client close") from exc
+        self._done = True
+        return self._job.result()
 
 
 class Sampler:
@@ -117,7 +202,7 @@ class Sampler:
                     "prompt_logprobs=True"
                 )
             prompt_logprobs = include_prompt_logprobs
-        if num_samples < 1:
+        if not isinstance(num_samples, int) or isinstance(num_samples, bool) or num_samples < 1:
             raise ValueError("num_samples must be at least 1")
         model_input = (
             prompt if isinstance(prompt, ModelInput) else ModelInput.from_ints(prompt)
@@ -298,7 +383,8 @@ class Sampler:
 
         Args:
             prompt: a :class:`~mind_recursive.types.ModelInput`, or token ids.
-            num_samples: how many continuations to draw.
+            num_samples: Number of continuations. Each is submitted independently
+                and collected in input order. A supplied seed advances by one per slot.
             sampling_params: decoding parameters; defaults are used if omitted.
             include_prompt_logprobs: Tinker's spelling of ``prompt_logprobs``.
                 Passing one spelling is enough; giving both with conflicting
@@ -336,6 +422,13 @@ class Sampler:
 
         Returns:
             A future resolving to :class:`~mind_recursive.types.SampleResponse`.
+            For multiple samples, its request_id identifies the local group.
+
+        Raises:
+            PartialSamplingError: On result(), some samples failed. Inspect
+                ``exc.partial_response.sequences``, ``exc.successful_indices`` and
+                ``exc.failures`` for the complete samples and per-slot errors.
+            RequestFailedError: All samples failed during execution.
         """
         body = self._sample_body(
             prompt,
@@ -351,6 +444,29 @@ class Sampler:
             prompt_logprobs,
             record_stability_info,
         )
+        if num_samples == 1 and self._service._sampling_slots is None:
+            return self._submit_sample(body)
+
+        if num_samples == 1:
+            # Keep the real server ID and submission errors on the sync call.
+            # Poll in the background so queued calls progress before result().
+            submitted: Future[str] = Future()
+            job = self._service._schedule_sampling(self._draw, body, submitted)
+
+            def on_done(done: Future[SampleResponse]) -> None:
+                if not submitted.done():
+                    if done.cancelled():
+                        submitted.set_exception(SessionClosedError("sampling cancelled on client close"))
+                    else:
+                        submitted.set_exception(done.exception() or RuntimeError("no request ID"))
+
+            job.add_done_callback(on_done)
+            return _SampleFuture(submitted.result(), job)
+
+        group_id = f"sample-group:{self.sampling_session_id}:{body['seq_id']}"
+        return _SampleFuture(group_id, self._service._schedule_sampling(self._draw_group, body))
+
+    def _submit_sample(self, body: dict[str, Any]) -> APIFuture[SampleResponse]:
         payload = self._service._post_json(
             P.PATH_ASAMPLE,
             body,
@@ -387,7 +503,7 @@ class Sampler:
         prompt_logprobs: bool = False,
         record_stability_info: bool = False,
     ) -> SampleResponse:
-        """Async twin of :meth:`sample`."""
+        """Async twin of :meth:`sample`, including its PartialSamplingError contract."""
         body = self._sample_body(
             prompt,
             num_samples,
@@ -402,6 +518,30 @@ class Sampler:
             prompt_logprobs,
             record_stability_info,
         )
+        draw = self._draw if num_samples == 1 else self._draw_group
+        if self._service._sampling_slots is None:
+            return await draw(body)
+        return await asyncio.wrap_future(self._service._schedule_sampling(draw, body))
+
+    async def _draw_group(self, body: dict[str, Any]) -> SampleResponse:
+        results = await asyncio.gather(
+            *(self._draw(_child_body(body, i)) for i in range(body["num_samples"])),
+            return_exceptions=True,
+        )
+        return _merge_samples(results)
+
+    async def _draw(
+        self, body: dict[str, Any], submitted: Future[str] | None = None
+    ) -> SampleResponse:
+        slots = self._service._sampling_slots
+        if slots is None:
+            return await self._sample_one_async(body, submitted)
+        async with slots:
+            return await self._sample_one_async(body, submitted)
+
+    async def _sample_one_async(
+        self, body: dict[str, Any], submitted: Future[str] | None
+    ) -> SampleResponse:
         payload = await self._service._apost_json(
             P.PATH_ASAMPLE,
             body,
@@ -411,6 +551,8 @@ class Sampler:
         request_id = payload.get("request_id")
         if not request_id:
             raise ConfigurationError(f"asample returned no request_id: {payload!r}")
+        if submitted is not None:
+            submitted.set_result(str(request_id))
         return await self._service.async_resolver(
             base_url=self._service.config.sample_base_url,
             accept=P.PROTO_CONTENT_TYPE,

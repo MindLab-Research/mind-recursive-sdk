@@ -23,7 +23,8 @@ import asyncio
 import logging
 import threading
 import warnings
-from typing import Any, Mapping
+from concurrent.futures import Future
+from typing import Any, Callable, Coroutine, Mapping
 
 import httpx
 
@@ -293,6 +294,37 @@ class CheckpointClient:
         return body, config
 
 
+class _SamplingLoop:
+    """Run sync fan-out without a worker thread per sample.
+
+    When a limit is configured, async callers also submit here so all samplers
+    share one semaphore. The HTTP client belongs only to this loop.
+    """
+
+    def __init__(self, config: Config, on_retry: Callable[..., None]) -> None:
+        self.transport = AsyncTransport(config)
+        self.transport.on_retry = on_retry
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._run, name="mr-sampling", daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        with asyncio.Runner(loop_factory=lambda: self.loop):
+            try:
+                self.loop.run_forever()
+            finally:
+                pending = asyncio.all_tasks(self.loop)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    self.loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                self.loop.run_until_complete(self.transport.aclose())
+
+    def close(self) -> None:
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join()
+
+
 class ServiceClient(CheckpointClient):
     """One training session on the Mind Recursive platform, opened on construction.
 
@@ -315,6 +347,9 @@ class ServiceClient(CheckpointClient):
             sample_stream and sample_stream_async, including the first read.
             Defaults to min(timeout, 180). Fleet heartbeats reset this timer.
         max_retries: retries for retryable failures (transport, 429, 5xx).
+        max_sampling_concurrency: optional positive limit on in-flight samples
+            across this client's samplers, shared by sample and sample_async.
+            Defaults to None (no SDK sampling limit). Streams are independent.
         heartbeat_seconds: session keep-alive interval.
         name: human-readable name for this session, shown as the title of
             the run in the web console. Optional and free-form; it
@@ -345,6 +380,7 @@ class ServiceClient(CheckpointClient):
         connect_timeout: float = 30.0,
         stream_read_timeout: float | None = None,
         max_retries: int = 3,
+        max_sampling_concurrency: int | None = None,
         heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
         name: str | None = None,
         client_id: str | None = None,
@@ -354,6 +390,12 @@ class ServiceClient(CheckpointClient):
         tags: list[str] | None = None,
         user_metadata: dict[str, Any] | None = None,
     ) -> None:
+        if max_sampling_concurrency is not None and (
+            not isinstance(max_sampling_concurrency, int)
+            or isinstance(max_sampling_concurrency, bool)
+            or max_sampling_concurrency < 1
+        ):
+            raise ValueError("max_sampling_concurrency must be a positive integer or None")
         self._config = config or build_config(
             api_key=api_key,
             base_url=base_url,
@@ -386,6 +428,10 @@ class ServiceClient(CheckpointClient):
         self._pending_metadata: dict[str, Any] = dict(user_metadata or {})
         self._model_seq = 0
         self._sampling_seq = 0
+        self._sampling_loop: _SamplingLoop | None = None
+        self._sampling_slots = (
+            None if max_sampling_concurrency is None else asyncio.Semaphore(max_sampling_concurrency)
+        )
         #: Set by the first close path to report ``session.closing``, so a
         #: second close -- sequential or concurrent -- does not report again.
         self._closing_reported = False
@@ -1331,6 +1377,15 @@ class ServiceClient(CheckpointClient):
             allow_statuses=frozenset({408}),
         )
 
+    def _schedule_sampling(
+        self, run: Callable[..., Coroutine[Any, Any, Any]], *args: Any
+    ) -> Future[Any]:
+        with self._lock:
+            self.require_session()
+            if self._sampling_loop is None:
+                self._sampling_loop = _SamplingLoop(self._config, self._on_retry)
+            return asyncio.run_coroutine_threadsafe(run(*args), self._sampling_loop.loop)
+
     # -- async transport -------------------------------------------------------
     @property
     def async_transport(self) -> AsyncTransport:
@@ -1342,6 +1397,9 @@ class ServiceClient(CheckpointClient):
         """
         if self._closed:
             raise SessionClosedError("this ServiceClient has been closed")
+        sampling = self._sampling_loop
+        if sampling is not None and threading.current_thread() is sampling.thread:
+            return sampling.transport
         try:
             loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
@@ -1497,6 +1555,8 @@ class ServiceClient(CheckpointClient):
             self._closed = True
             heartbeat, self._heartbeat = self._heartbeat, None
             session_id, self._session_id = self._session_id, None
+        if self._sampling_loop is not None:
+            await asyncio.to_thread(self._sampling_loop.close)
         running_loop = asyncio.get_running_loop()
         with self._async_lock:
             async_transport, self._async_transport = self._async_transport, None
@@ -1788,6 +1848,8 @@ class ServiceClient(CheckpointClient):
             heartbeat, self._heartbeat = self._heartbeat, None
             session_id, self._session_id = self._session_id, None
 
+        if self._sampling_loop is not None:
+            self._sampling_loop.close()
         if heartbeat is not None:
             heartbeat.stop()
         self._reporter.close()

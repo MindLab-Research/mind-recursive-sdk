@@ -204,6 +204,51 @@ len(seq)
 | `target_prompt_logprobs` | `target_prompt_logprobs=...` |
 | `prompt_alt_tokens` | `prompt_alt_tokens_k=k` |
 
+## 采样并发
+
+默认情况下，`ServiceClient(max_sampling_concurrency=None)` 不额外限制采样并发。
+实际吞吐仍受 HTTP 连接池和服务端配额等因素影响。
+
+如需限制并发，可以在创建客户端时传入正整数，例如 `mr.ServiceClient(max_sampling_concurrency=4)`。
+同一客户端的所有采样器共用这 4 个名额，`sample()` 和 `sample_async()` 一起计数。
+一次请求 8 个样本和分别调用 8 次 `num_samples=1` 都最多同时处理 4 个样本。
+每个样本从提交到取得结果或失败占用一个名额，包括重试和轮询。空出名额后，排队的样本就可以开始。
+其他客户端和流式采样独立运行。
+
+设置上限后，同步单样本调用会等待有空位并取得服务端请求 ID 后再返回 future。
+SDK 在后台继续轮询，调用方即使暂时不取结果，也不会阻塞后续样本。`.result(timeout=...)`
+超时只结束本次等待，仍在执行的样本继续占用名额。
+
+## 多样本与部分失败
+
+`sample()` 和 `sample_async()` 在 `num_samples > 1` 时为每个样本独立提交请求。
+SDK 按原始下标收集结果，每条请求独立使用传输层重试预算。指定 `seed` 时，
+第 i 条使用 `seed + i`，下标从 0 开始。省略 `seed` 时不传随机种子。
+
+全部成功时返回完整的 `SampleResponse`。部分成功时，SDK 等待所有子请求结束，
+然后抛出 `PartialSamplingError`。由调用方决定能否使用不足一组的样本。
+例如，当第 4 和第 7 条失败时，成功下标是 `[0, 1, 2, 4, 5, 7]`，失败下标是 `[3, 6]`。
+
+```python
+import mind_recursive as mr
+
+try:
+    response = sampler.sample(tokens, num_samples=8).result()
+    indices = range(len(response.sequences))
+except mr.PartialSamplingError as exc:
+    response = exc.partial_response
+    indices = exc.successful_indices
+    for index, error in exc.failures.items():
+        print(index, error)
+
+for index, seq in zip(indices, response.sequences, strict=True):
+    print(index, seq.tokens, seq.logprobs)
+```
+
+异步调用可在同一个 `try` 块中改用 `await sampler.sample_async(tokens, num_samples=8)`。
+全部失败时抛出 `RequestFailedError`。等待超时后可对同一个 future 再次调用
+`.result()`，已经提交的样本不会重新生成。流式采样单独处理，不抛出此部分成功异常。
+
 ## logprobs
 
 采样出来的 token 的 logprob **无条件返回**，在 `seq.logprobs` 里。prompt 侧的
@@ -289,8 +334,8 @@ sampling_params=mr.SamplingParams(
 
 ## prompt_cache_hit_tokens
 
-`resp.prompt_cache_hit_tokens` 是**单份** prompt 的缓存命中数。`num_samples=N` 时，
-其余 `N-1` 份 prompt 按缓存命中计费；估算成本时不要把这个数乘以 N。
+多样本结果中的 prompt 打分、候选 token 和 `prompt_cache_hit_tokens` 取自原始下标
+最小的成功样本。各个请求的缓存命中情况可能不同，不能据此推算整组用量。
 
 ## 相关文档
 

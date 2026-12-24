@@ -586,8 +586,8 @@ class SampledSequence:
 class SampleResponse:
     """The result of one ``sample`` call.
 
-    ``prompt_cache_hit_tokens`` is the hit count for a *single* copy of the
-    prompt; with ``num_samples=N`` the other ``N-1`` copies bill as cached.
+    For multiple samples, prompt-level fields including ``prompt_cache_hit_tokens``
+    come from the first successful slot. Each request has its own cache usage.
     """
 
     sequences: list[SampledSequence] = field(default_factory=list)

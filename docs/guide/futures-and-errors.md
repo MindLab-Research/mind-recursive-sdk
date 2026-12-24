@@ -20,11 +20,15 @@ future.result(timeout=30)
 - `.result()` 的结果会缓存，第二次调用不重新轮询。
 - `.result(timeout=...)` 超时抛 `FutureTimeoutError`，但**服务端的请求仍在继续**。
   之后用更长的 timeout 再调用 `.result()` 仍然可以拿到结果。
-- 不调用 `.result()` 就只是提交了请求。训练循环里漏掉它，下一步会基于不完整的梯度。
+- 训练循环中应调用 `.result()` 确认梯度计算完成。多样本采样和设置了[采样并发上限](sampler.md#采样并发)的单样本采样会在后台轮询。
 
 `forward_backward` 的 batch 超过 chunk 预算时，SDK 会在内部提交多个请求，返回一个
 组合 future。它同样有 `request_id`、`done()` 和 `result()`；`.result()` 在所有分块完成
 后合并结果。
+
+多样本采样的 `future.request_id` 是 SDK 本地的组标识。若部分请求失败，
+可通过 `exc.failures` 查看各条原始异常及可用的请求号。先捕获
+`PartialSamplingError` 再捕获其父类 `RequestFailedError`，详见[取回成功样本](sampler.md#多样本与部分失败)。
 
 ## 异常层级
 
@@ -45,7 +49,8 @@ MindRecursiveError
 │   ├── PayloadTooLargeError  413
 │   ├── RateLimitError        429
 │   └── ServerError           5xx
-├── RequestFailedError        future 返回 request_failed
+├── RequestFailedError        任务执行失败
+│   └── PartialSamplingError  多样本采样部分失败
 ├── FutureTimeoutError        result(timeout=) 超时
 └── SessionClosedError        client 已关闭
 ```

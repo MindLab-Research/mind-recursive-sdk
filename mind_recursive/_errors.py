@@ -15,6 +15,11 @@ Two axes matter to callers:
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .types import SampleResponse
+
 __all__ = [
     "MindRecursiveError",
     "ConfigurationError",
@@ -31,6 +36,7 @@ __all__ = [
     "RateLimitError",
     "ServerError",
     "RequestFailedError",
+    "PartialSamplingError",
     "FutureTimeoutError",
     "SessionClosedError",
     "status_to_error",
@@ -198,6 +204,32 @@ class RequestFailedError(MindRecursiveError):
             return f"{prefix}{self.error}{code} ({self.diagnostic_details})"
         suffix = f" (request_id={self.request_id})" if self.request_id else ""
         return f"{prefix}{self.error}{code}{suffix}"
+
+
+class PartialSamplingError(RequestFailedError):
+    """A multi-sample call finished with both successes and failures.
+
+    ``partial_response.sequences`` contains only complete samples, in original
+    order. Zip it with ``successful_indices`` to recover their zero-based slots.
+    ``failures`` maps the remaining slots to their original exceptions, including
+    any per-request diagnostics. Catch before ``RequestFailedError``.
+    """
+
+    def __init__(
+        self,
+        *,
+        partial_response: SampleResponse,
+        successful_indices: list[int],
+        failures: dict[int, Exception],
+        num_samples: int,
+    ) -> None:
+        super().__init__(
+            f"{len(failures)} of {num_samples} samples failed at indices {list(failures)}"
+        )
+        self.partial_response = partial_response
+        self.successful_indices = successful_indices
+        self.failures = failures
+        self.num_samples = num_samples
 
 
 class FutureTimeoutError(MindRecursiveError):

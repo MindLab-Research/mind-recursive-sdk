@@ -35,6 +35,7 @@ sc = mr.ServiceClient(
     connect_timeout=30.0,
     stream_read_timeout=None,
     max_retries=3,
+    max_sampling_concurrency=None,
     heartbeat_seconds=10.0,
     client_id=None,
     trust_env=False,
@@ -52,6 +53,7 @@ sc = mr.ServiceClient(
 | `connect_timeout` | 建连超时，默认 30 秒 |
 | `stream_read_timeout` | 仅用于流式采样。等待响应数据的最长空闲时间，单位为秒，默认取 `timeout` 和 180 中的较小值。 |
 | `max_retries` | 可重试失败（连接错误、429、5xx）的重试次数 |
+| `max_sampling_concurrency` | 默认 `None`，SDK 不额外限制采样并发。传入正整数可限制本客户端所有采样器的[非流式采样并发数](sampler.md#采样并发)。 |
 | `heartbeat_seconds` | session 保活间隔，默认 10 秒 |
 | `client_id` | 关联同一进程多个 session 的标签，写进 `create_session` |
 | `trust_env` | 是否读取系统代理环境变量，默认 `False` |

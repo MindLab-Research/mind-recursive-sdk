@@ -127,6 +127,7 @@ ServiceClient(
     connect_timeout: float = 30.0,
     stream_read_timeout: float | None = None,
     max_retries: int = 3,
+    max_sampling_concurrency: int | None = None,
     heartbeat_seconds: float = 10.0,
     name: str | None = None,
     client_id: str | None = None,
@@ -406,12 +407,17 @@ MindRecursiveError
 │   ├── RateLimitError
 │   └── ServerError
 ├── RequestFailedError
+│   └── PartialSamplingError
 ├── FutureTimeoutError
 └── SessionClosedError
 ```
 
 `APIError` 属性：`status`、`category`、`path`、`body`、`retryable`。
 `RequestFailedError` 提供 `error`、`category`、`request_id` 与可选整数 `code`。旧服务未提供业务码时，`code` 为 `None`。
+
+`PartialSamplingError` 提供 `num_samples`、`partial_response`、`successful_indices` 与 `failures`。
+成功下标按 `partial_response.sequences` 的顺序排列，失败下标映射到原始异常。
+详见[多样本与部分失败](../guide/sampler.md#多样本与部分失败)。
 
 `UserClient.deployments.create/start` 的提交拒绝抛出 `APIError`。同步和异步 `create_sampler` 的部署拒绝通过 future 抛出 `RequestFailedError`。两者均可检查 `.code`。以下两种情况都会结束本次提交，提示「当前模型暂时无法部署，请联系销售。」请在配置变更后再提交。
 
