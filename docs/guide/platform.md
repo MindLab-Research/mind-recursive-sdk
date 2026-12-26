@@ -79,6 +79,9 @@ uc.datasets.delete(version)
 
 提交、重试，以及之后查看训练记录，都在 `uc.training` 下面。
 
+SDK 提交、续训和重试时不查询或缓存价格。服务端按受理新任务时的有效价格计费。
+调用 `retry()` 会创建新任务，价格可能与原任务不同。使用同一个 `idempotency_key` 重发同一请求时，已受理的任务沿用原价。
+
 ```python
 # 提交与重试
 uc.training.submit(dataset_version=..., base_model=..., config={...},

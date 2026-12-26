@@ -710,7 +710,9 @@ class ModelPrice:
 
 @dataclass
 class SupportedModel:
-    """One entry from ``get_server_capabilities``."""
+    """A visible base model. Managed methods are distinct from standalone
+    trainer and sampler support (``trainable`` and ``sampleable``).
+    """
 
     model_name: str | None = None
     max_context_length: int | None = None
@@ -718,6 +720,10 @@ class SupportedModel:
     sampleable: bool | None = None
     supports_full_finetuning: bool | None = None
     price: ModelPrice | None = None
+    deployment_enabled: bool | None = None
+    train_kinds: list[str] = field(default_factory=list)
+    methods: dict[str, dict[str, Any]] = field(default_factory=dict)
+    max_rank: int | None = None  # Managed SFT LoRA limit.
 
 
 @dataclass
@@ -735,6 +741,10 @@ class ServerCapabilities:
                 trainable=item.get("trainable"),
                 sampleable=item.get("sampleable"),
                 supports_full_finetuning=item.get("supports_full_finetuning"),
+                deployment_enabled=item.get("deployment_enabled"),
+                train_kinds=list(item.get("train_kinds") or []),
+                methods=dict(item.get("methods") or {}),
+                max_rank=item.get("max_rank") or None,
                 price=ModelPrice.from_wire(item["price"]) if item.get("price") is not None else None,
             )
             for item in payload.get("supported_models") or []

@@ -854,12 +854,15 @@ class _Platform:
         json_body: Any | None = None,
         idempotency_key: str | None = None,
         timeout: float | None = None,
+        catalog_v2: bool = False,
     ) -> Any:
         """Send one request and return the envelope's ``metadata``."""
         if getattr(self._owner, "_closed", False):
             raise ConfigurationError("this UserClient has been closed")
         replayable = method == "GET" or idempotency_key is not None
-        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        if catalog_v2:
+            headers["X-Catalog-Contract"] = "2"
         query = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
         try:
             response = self._transport.request(
@@ -869,7 +872,7 @@ class _Platform:
                 json_body=json_body,
                 params=query or None,
                 accept=JSON_CONTENT_TYPE,
-                extra_headers=headers,
+                extra_headers=headers or None,
                 timeout=timeout,
                 max_retries=None if replayable else 0,
             )
@@ -1371,12 +1374,14 @@ class Training:
             "package_version": package_version,
             "dataset_owner_uid": dataset_owner_uid,
         }
-        path = "/training/runs"
+        return self._post_run("/training/runs", {k: v for k, v in body.items() if v not in (None, "")},
+                              idempotency_key)
+
+    def _post_run(self, path: str, body: dict[str, Any], idempotency_key: str | None) -> Execution:
+        # The server freezes the current rate when it accepts a new execution.
         d = self._api.call(
-            "POST",
-            path,
-            json_body={k: v for k, v in body.items() if v not in (None, "")},
-            idempotency_key=idempotency_key or str(uuid.uuid4()),
+            "POST", path, json_body=body, idempotency_key=idempotency_key or str(uuid.uuid4()),
+            catalog_v2=True,
         )
         return Execution.from_wire(_obj(d, path))
 
@@ -1409,11 +1414,7 @@ class Training:
         if display_name:
             body["display_name"] = display_name
         path = f"/training/runs/{_seg(execution_id)}/retry"
-        d = self._api.call(
-            "POST", path, json_body=body, idempotency_key=idempotency_key or str(uuid.uuid4())
-        )
-        return Execution.from_wire(_obj(d, path))
-
+        return self._post_run(path, body, idempotency_key)
 
     def list(
         self,
@@ -1676,7 +1677,7 @@ DEPLOYMENT_SETTLED_STATES = frozenset({"ready", "stopped", "unknown"})
 
 @dataclass
 class Deployment:
-    """One dedicated deployment of a ``sampler`` artifact.
+    """One deployment of a ``sampler`` artifact.
 
     ``state`` is ``pending`` / ``ready`` / ``stopped`` / ``unknown``. A
     deployment is only callable once ``state == "ready"``; then
@@ -1811,13 +1812,16 @@ class Deployments:
         path = f"/deployments/{_seg(deployment_id)}"
         return Deployment.from_wire(_obj(self._api.call("GET", path), path))
 
-    def stop(self, deployment_id: str) -> Deployment:
+    def stop(self, deployment_id: str, *, expected_run: int | None = None) -> Deployment:
         """Stop: release resources and remove the route. Keeps the deployment id.
 
         In-flight requests are not guaranteed to be cut off at once.
         """
         path = f"/deployments/{_seg(deployment_id)}/stop"
-        return Deployment.from_wire(_obj(self._api.call("POST", path, json_body={}), path))
+        if expected_run is None:
+            expected_run = _int(self.get(deployment_id).raw.get("run"))
+        body = {"expected_run": str(expected_run)} if expected_run else {}
+        return Deployment.from_wire(_obj(self._api.call("POST", path, json_body=body), path))
 
     def start(self, deployment_id: str) -> Deployment:
         """Start a stopped deployment again, under the same id."""
