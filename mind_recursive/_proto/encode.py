@@ -86,11 +86,18 @@ def _map_entry_double(number: int, key: str, value: float) -> bytes:
     return field_message(number, entry)
 
 
-def encode_chunk(chunk: ModelInputChunk) -> bytes:
+def encode_chunk(
+    chunk: ModelInputChunk,
+    *,
+    media_index_by_bytes: dict[bytes, int] | None = None,
+    media_blobs: list[bytes] | None = None,
+) -> bytes:
     """The ``Chunk`` message body: its single oneof arm, with no outer tag.
 
     The caller wraps this in ``Datum.model_input``, so tagging happens at
-    exactly one site.
+    exactly one site. When ``media_index_by_bytes`` and ``media_blobs`` are
+    provided, non-empty image bytes are deduplicated into ``media_blobs`` and
+    referenced via ``ImageChunk.MEDIA_INDEX`` instead of inlined.
     """
     if isinstance(chunk, EncodedTextChunk):
         tokens = np.asarray(chunk.tokens, dtype=np.int32).tobytes()
@@ -99,7 +106,16 @@ def encode_chunk(chunk: ModelInputChunk) -> bytes:
         )
     if isinstance(chunk, ImageChunk):
         inner = bytearray()
-        inner += field_bytes(S.ImageChunk.DATA, chunk.data)
+        if media_index_by_bytes is not None and media_blobs is not None and chunk.data:
+            raw = bytes(chunk.data)
+            idx = media_index_by_bytes.get(raw)
+            if idx is None:
+                idx = len(media_blobs)
+                media_blobs.append(raw)
+                media_index_by_bytes[raw] = idx
+            inner += field_varint(S.ImageChunk.MEDIA_INDEX, idx)
+        else:
+            inner += field_bytes(S.ImageChunk.DATA, chunk.data)
         inner += field_string(S.ImageChunk.FORMAT, chunk.format)
         if chunk.expected_tokens is not None:
             inner += field_varint(S.ImageChunk.EXPECTED_TOKENS, int(chunk.expected_tokens))
@@ -109,11 +125,23 @@ def encode_chunk(chunk: ModelInputChunk) -> bytes:
     raise ValueError(f"unsupported model input chunk type: {type(chunk).__name__}")
 
 
-def encode_datum(datum: Datum) -> bytes:
+def encode_datum(
+    datum: Datum,
+    *,
+    media_index_by_bytes: dict[bytes, int] | None = None,
+    media_blobs: list[bytes] | None = None,
+) -> bytes:
     """Serialise one ``Datum``."""
     out = bytearray()
     for chunk in datum.model_input.chunks:
-        out += field_message(S.Datum.MODEL_INPUT, encode_chunk(chunk))
+        out += field_message(
+            S.Datum.MODEL_INPUT,
+            encode_chunk(
+                chunk,
+                media_index_by_bytes=media_index_by_bytes,
+                media_blobs=media_blobs,
+            ),
+        )
     for name, td in datum.loss_fn_inputs.items():
         out += _map_entry(S.Datum.LOSS_FN_INPUTS, name, encode_tensor(td))
     return bytes(out)
@@ -125,9 +153,11 @@ def encode_forward_backward_request(
     seq_id: int,
     data: Sequence[Datum] = (),
     encoded_data: Sequence[bytes] | None = None,
+    media_blobs: Sequence[bytes] | None = None,
     loss_fn: str,
     loss_fn_config: dict[str, float | str] | None = None,
     forward_only: bool = False,
+    dedup_media: bool = False,
 ) -> bytes:
     """Serialise a complete ``ForwardBackwardRequest``.
 
@@ -138,20 +168,37 @@ def encode_forward_backward_request(
         data: the batch when raw :class:`Datum` instances are supplied.
         encoded_data: pre-encoded :func:`encode_datum` payloads, avoiding a
             second pass when chunk sizing already encoded each datum.
+        media_blobs: pre-deduplicated raw image blobs referenced by
+            ``encoded_data`` when chunk sizing ran with ``dedup_media``.
         loss_fn: one of the server's loss function names.
         loss_fn_config: optional loss parameters. Numbers are dual-written to
             the legacy and v2 maps; strings exist only on v2.
         forward_only: run the forward pass without accumulating gradients.
+        dedup_media: deduplicate image bytes within the batch into
+            ``ForwardBackwardRequest.media_blobs`` (field 100) and emit
+            ``ImageChunk.media_index`` (field 100) pointers.
     """
     out = bytearray()
     out += field_string(S.ForwardBackwardRequest.MODEL_ID, model_id)
     out += field_varint(S.ForwardBackwardRequest.SEQ_ID, int(seq_id))
+    blobs_to_write: Sequence[bytes] | None
     if encoded_data is not None:
         for raw_datum in encoded_data:
             out += field_message(S.ForwardBackwardRequest.DATA, raw_datum)
+        blobs_to_write = media_blobs
     else:
+        media_index_by_bytes: dict[bytes, int] | None = {} if dedup_media else None
+        collected_blobs: list[bytes] | None = [] if dedup_media else None
         for datum in data:
-            out += field_message(S.ForwardBackwardRequest.DATA, encode_datum(datum))
+            out += field_message(
+                S.ForwardBackwardRequest.DATA,
+                encode_datum(
+                    datum,
+                    media_index_by_bytes=media_index_by_bytes,
+                    media_blobs=collected_blobs,
+                ),
+            )
+        blobs_to_write = collected_blobs
     out += field_string(S.ForwardBackwardRequest.LOSS_FN, loss_fn)
 
     if loss_fn_config:
@@ -169,4 +216,7 @@ def encode_forward_backward_request(
 
     if forward_only:
         out += field_varint(S.ForwardBackwardRequest.FORWARD_ONLY, 1)
+    if blobs_to_write:
+        for blob in blobs_to_write:
+            out += field_bytes(S.ForwardBackwardRequest.MEDIA_BLOBS, blob)
     return bytes(out)

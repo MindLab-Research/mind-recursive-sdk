@@ -86,6 +86,8 @@ class ImageChunk:
     FORMAT = 2         # string
     EXPECTED_TOKENS = 3  # int32
     OVERRIDE_DIMENSIONS = 4  # message ImageDimensions
+    # Mint 扩展：引用 ForwardBackwardRequest.MEDIA_BLOBS 的 0-based 索引。
+    MEDIA_INDEX = 100  # uint32
 
 
 class ImageDimensions:
@@ -120,6 +122,8 @@ class ForwardBackwardRequest:
     LOSS_FN_CONFIG = 5       # map<string, double>      (legacy)
     FORWARD_ONLY = 6         # bool
     LOSS_FN_CONFIG_V2 = 7    # map<string, LossConfigValue>
+    # Mint 扩展：批内去重媒体二进制表（由 ImageChunk.MEDIA_INDEX 索引）。
+    MEDIA_BLOBS = 100        # repeated bytes
 
 
 class LossConfigValue:

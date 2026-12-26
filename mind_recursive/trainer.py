@@ -531,49 +531,94 @@ class LoraTrainer:
         finally:
             self._end_custom_loss()
 
-    def _split_encoded_batch(self, batch: list[Datum]) -> list[list[bytes]]:
+    def _split_encoded_batch(
+        self, batch: list[Datum]
+    ) -> list[tuple[list[bytes], list[bytes]]]:
         """Encode each datum once and split into chunks by count and byte limits.
 
-        A single datum over the byte budget is passed through whole: splitting
-        one example would change the training semantics, so the server's 413 is
-        the honest outcome.
+        When ``proto_dedup_media`` is enabled, repeated image blobs within the
+        same chunk are counted once and emitted in the chunk's ``media_blobs``
+        table so grouped multimodal batches (e.g. GRPO rollouts sharing an
+        image) stay intact without encoding datums twice. A single datum over
+        the byte budget is passed through whole: splitting one example would
+        change the training semantics, so the server's 413 is the honest
+        outcome.
         """
-        max_datums, max_bytes = self._service.client_config.chunk_budget()
-        chunks: list[list[bytes]] = []
+        config = self._service.client_config
+        max_datums, max_bytes = config.chunk_budget()
+        dedup_media = config.proto_dedup_media
+        chunks: list[tuple[list[bytes], list[bytes]]] = []
         current: list[bytes] = []
         current_bytes = 0
+        chunk_media_index: dict[bytes, int] = {}
+        chunk_media_blobs: list[bytes] = []
 
         for datum in batch:
-            encoded = self._encode_datum_for_sizing(datum)
-            size = len(encoded)
+            if dedup_media:
+                encoded, size, trial_index, trial_blobs = self._encode_datum_dedup(
+                    datum, chunk_media_index, chunk_media_blobs
+                )
+            else:
+                encoded = self._encode_datum_for_sizing(datum)
+                size = len(encoded)
+                trial_index, trial_blobs = chunk_media_index, chunk_media_blobs
+
             too_many = max_datums > 0 and len(current) >= max_datums
             too_big = max_bytes > 0 and current_bytes + size > max_bytes
             if current and (too_many or too_big):
-                chunks.append(current)
+                chunks.append((current, chunk_media_blobs))
                 current, current_bytes = [], 0
+                chunk_media_index, chunk_media_blobs = {}, []
+                if dedup_media:
+                    encoded, size, trial_index, trial_blobs = self._encode_datum_dedup(
+                        datum, chunk_media_index, chunk_media_blobs
+                    )
             current.append(encoded)
             current_bytes += size
+            if dedup_media:
+                chunk_media_index, chunk_media_blobs = trial_index, trial_blobs
 
         if current:
-            chunks.append(current)
+            chunks.append((current, chunk_media_blobs))
         return chunks
 
     def _split_batch(self, batch: list[Datum]) -> list[list[Datum]]:
-        """Split a batch by the negotiated datum-count and byte limits."""
-        max_datums, max_bytes = self._service.client_config.chunk_budget()
+        """Split a batch by the negotiated datum-count and byte limits.
+
+        When ``proto_dedup_media`` is enabled, repeated image blobs within the
+        same chunk are counted once so grouped multimodal batches stay intact.
+        """
+        config = self._service.client_config
+        max_datums, max_bytes = config.chunk_budget()
+        dedup_media = config.proto_dedup_media
         chunks: list[list[Datum]] = []
         current: list[Datum] = []
         current_bytes = 0
+        chunk_media_index: dict[bytes, int] = {}
+        chunk_media_blobs: list[bytes] = []
 
         for datum in batch:
-            size = len(self._encode_datum_for_sizing(datum))
+            if dedup_media:
+                _, size, trial_index, trial_blobs = self._encode_datum_dedup(
+                    datum, chunk_media_index, chunk_media_blobs
+                )
+            else:
+                size = len(self._encode_datum_for_sizing(datum))
+                trial_index, trial_blobs = chunk_media_index, chunk_media_blobs
             too_many = max_datums > 0 and len(current) >= max_datums
             too_big = max_bytes > 0 and current_bytes + size > max_bytes
             if current and (too_many or too_big):
                 chunks.append(current)
                 current, current_bytes = [], 0
+                chunk_media_index, chunk_media_blobs = {}, []
+                if dedup_media:
+                    _, size, trial_index, trial_blobs = self._encode_datum_dedup(
+                        datum, chunk_media_index, chunk_media_blobs
+                    )
             current.append(datum)
             current_bytes += size
+            if dedup_media:
+                chunk_media_index, chunk_media_blobs = trial_index, trial_blobs
 
         if current:
             chunks.append(current)
@@ -585,18 +630,44 @@ class LoraTrainer:
 
         return encode_datum(datum)
 
+    @staticmethod
+    def _encode_datum_dedup(
+        datum: Datum,
+        existing_index: dict[bytes, int],
+        existing_blobs: list[bytes],
+    ) -> tuple[bytes, int, dict[bytes, int], list[bytes]]:
+        """Encode ``datum`` with in-chunk media dedup and return incremental bytes."""
+        from ._proto.encode import encode_datum
+
+        trial_index = dict(existing_index)
+        trial_blobs = list(existing_blobs)
+        datum_bytes = encode_datum(
+            datum,
+            media_index_by_bytes=trial_index,
+            media_blobs=trial_blobs,
+        )
+        added = trial_blobs[len(existing_blobs) :]
+        # Account for outer Datum message tag/len plus newly added media_blobs entries.
+        delta = len(datum_bytes) + 8 + sum(len(blob) + 8 for blob in added)
+        return datum_bytes, delta, trial_index, trial_blobs
+
     def _prepare_fwdbwd_payload(
         self,
         seq_id: int,
-        encoded_chunk: list[bytes],
+        encoded_chunk: tuple[list[bytes], list[bytes]] | list[bytes],
         loss_fn: LossFnType,
         loss_fn_config: dict[str, float | str] | None,
         forward_only: bool,
     ) -> tuple[bytes, str | None]:
+        if isinstance(encoded_chunk, tuple):
+            encoded_datums, media_blobs = encoded_chunk
+        else:
+            encoded_datums, media_blobs = encoded_chunk, []
         body = encode_forward_backward_request(
             model_id=self._model_id,
             seq_id=seq_id,
-            encoded_data=encoded_chunk,
+            encoded_data=encoded_datums,
+            media_blobs=media_blobs or None,
             loss_fn=loss_fn,
             loss_fn_config=loss_fn_config,
             forward_only=forward_only,
@@ -620,7 +691,7 @@ class LoraTrainer:
 
     def _submit_encoded_chunks(
         self,
-        encoded_chunks: list[list[bytes]],
+        encoded_chunks: list[tuple[list[bytes], list[bytes]]],
         loss_fn: LossFnType,
         loss_fn_config: dict[str, float | str] | None,
         forward_only: bool,

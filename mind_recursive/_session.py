@@ -61,6 +61,9 @@ class ClientConfig:
 
     #: Whether to zstd-compress forward_backward bodies. Server's call.
     proto_compress_fwdbwd: bool = False
+    #: Whether the server accepts in-batch deduplicated media blobs on
+    #: ForwardBackwardRequest (media_blobs / ImageChunk.media_index, field 100).
+    proto_dedup_media: bool = False
     proto_write_fwdbwd: bool = False
     #: Whether a plain forward must be routed through forward_backward.
     fwd_via_fwdbwd: bool = False
@@ -78,6 +81,7 @@ class ClientConfig:
         "fwdbwd_max_chunk_bytes_count",
         "parallel_fwdbwd_chunks",
         "proto_compress_fwdbwd",
+        "proto_dedup_media",
         "proto_write_fwdbwd",
         "fwd_via_fwdbwd",
         "sample_max_concurrent_requests",
