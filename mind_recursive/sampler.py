@@ -608,12 +608,7 @@ class Sampler:
         return future.map(lambda response: response.prompt_logprobs)
 
     def get_base_model(self) -> str | None:
-        """The base model name, when the sampler knows it.
-
-        Tinker resolves this server-side for checkpoint-only samplers; this SDK
-        only knows the name when it was passed to ``create_sampler``, so a
-        checkpoint-only sampler returns ``None``.
-        """
+        """The base model name resolved by the server or passed to ``create_sampler``."""
         return self._base_model
 
     def result(self, timeout: float | None = None) -> Sampler:

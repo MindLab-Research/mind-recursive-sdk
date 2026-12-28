@@ -807,7 +807,10 @@ class ServiceClient(CheckpointClient):
         """Create a token-level sampling client.
 
         Args:
-            base_model: sample the base model.
+            base_model: sample the base model, or specify the target catalog
+                base model when deploying ``model_path`` (optional when
+                ``model_path`` is given; the server resolves the base model
+                from checkpoint metadata when omitted).
             model_path: a ``mint://`` path to sample trained weights.
             model_id: a live training model to sample from, required by
                 ``kind="inflight"`` and ignored otherwise.
@@ -815,21 +818,17 @@ class ServiceClient(CheckpointClient):
                 model -- and is what evaluation wants. ``"inflight"`` samples
                 the training model's *current* weights, which move as training
                 steps, so an on-policy loop does not have to save a checkpoint
-                per step. Prefer :meth:`mind_recursive.LoraTrainer.create_sampler`,
-                which fills ``model_id`` in for you.
+                per step.
             record_stability_info: record per-sequence stability information
                 for every sample from this client, referenced from training
                 requests by ``sequence_id`` (``stable_reinforce``). The
                 per-call parameter on :meth:`mind_recursive.Sampler.sample` sets it
                 for one request instead.
-            deploy_base_model: base model the trained weights were trained
-                from. Weights have to be deployed before they can be sampled,
-                and the deployment needs it. :meth:`mind_recursive.LoraTrainer.create_sampler`
-                fills it in; pass it yourself when sampling a ``model_path``
-                from a ``ServiceClient``.
-            training_model_id: the training model the weights belong to. Each
-                new sampler on it releases the previous temporary deployment.
-                Filled in by the trainer.
+            deploy_base_model: deprecated; removed in 0.4.0. Omit to let the
+                server infer the base model from ``model_path`` metadata, or
+                pass ``base_model`` explicitly.
+            training_model_id: deprecated; removed in 0.4.0. Temporary
+                deployment cleanup is handled automatically by the platform.
 
         Returns:
             A :class:`~mind_recursive.sampler.Sampler`.
@@ -883,7 +882,7 @@ class ServiceClient(CheckpointClient):
             body,
             base_url=self._config.service_sample_base_url,
         )
-        sampling_session_id, fleet_model_id = APIFuture(
+        sampling_session_id, fleet_model_id, server_base_model = APIFuture(
             request_id,
             self.resolver(
                 base_url=self._config.service_base_url,
@@ -891,12 +890,13 @@ class ServiceClient(CheckpointClient):
             ),
             P.parse_sampler_binding,
         ).result()
+        resolved_base_model = server_base_model or base_model or deploy_base_model
         # Only a resolved sampler is reported, so a deployment that never came
         # up leaves no "created" claim behind it.
         event_type, summary, sampler_details = _sampler_lifecycle(
             sampling_session_id,
             kind=kind,
-            base_model=base_model,
+            base_model=resolved_base_model,
             model_path=model_path,
             model_id=model_id,
         )
@@ -905,7 +905,7 @@ class ServiceClient(CheckpointClient):
             service=self,
             sampling_session_id=sampling_session_id,
             fleet_model_id=fleet_model_id,
-            base_model=base_model,
+            base_model=resolved_base_model,
             model_path=model_path,
             kind=kind,
             record_stability_info=record_stability_info,
@@ -1085,7 +1085,11 @@ class ServiceClient(CheckpointClient):
         deploy_base_model: str | None = None,
         training_model_id: str | None = None,
     ) -> Any:
-        """Async twin of :meth:`create_sampler`."""
+        """Async twin of :meth:`create_sampler`.
+
+        ``deploy_base_model`` and ``training_model_id`` are deprecated and
+        removed in 0.4.0.
+        """
         from .sampler import Sampler
 
         if kind not in P.SAMPLER_KINDS:
@@ -1129,15 +1133,16 @@ class ServiceClient(CheckpointClient):
             body,
             base_url=self._config.service_sample_base_url,
         )
-        sampling_session_id, fleet_model_id = await self.async_resolver(
+        sampling_session_id, fleet_model_id, server_base_model = await self.async_resolver(
             base_url=self._config.service_base_url,
             operation="create_sampling_session",
         ).resolve(request_id, timeout=None, parse=P.parse_sampler_binding)
+        resolved_base_model = server_base_model or base_model or deploy_base_model
         await self._report_lifecycle_async(
             _sampler_lifecycle(
                 sampling_session_id,
                 kind=kind,
-                base_model=base_model,
+                base_model=resolved_base_model,
                 model_path=model_path,
                 model_id=model_id,
             )
@@ -1146,7 +1151,7 @@ class ServiceClient(CheckpointClient):
             service=self,
             sampling_session_id=sampling_session_id,
             fleet_model_id=fleet_model_id,
-            base_model=base_model,
+            base_model=resolved_base_model,
             model_path=model_path,
             kind=kind,
             record_stability_info=record_stability_info,

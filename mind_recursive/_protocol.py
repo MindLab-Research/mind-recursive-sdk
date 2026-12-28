@@ -176,13 +176,20 @@ def parse_weights_path(payload: dict[str, Any] | bytes) -> str:
     return CheckpointPath(_require(payload, "path", "save_weights"))
 
 
-def parse_sampler_binding(payload: dict[str, Any] | bytes) -> tuple[str, str | None]:
-    """Retain the Fleet model when available. Older samplers can still poll."""
+def parse_sampler_binding(
+    payload: dict[str, Any] | bytes,
+) -> tuple[str, str | None, str | None]:
+    """Retain the Fleet and base models when available. Older samplers can still poll."""
     if not isinstance(payload, dict):
         raise ConfigurationError("invalid create_sampling_session response")
     session = str(_require(payload, "sampling_session_id", "create_sampling_session"))
     model = payload.get("fleet_model_id")
-    return session, model if isinstance(model, str) and model else None
+    base = payload.get("base_model")
+    return (
+        session,
+        model if isinstance(model, str) and model else None,
+        base if isinstance(base, str) and base else None,
+    )
 
 
 def parse_optim_step(payload: dict[str, Any] | bytes) -> dict[str, Any]:

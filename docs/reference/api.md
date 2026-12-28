@@ -145,7 +145,7 @@ ServiceClient(
 | `create_full_trainer(base_model, *, user_metadata=None)` | `LoraTrainer` | 创建全参训练模型，支持普通 SFT 和 Jev |
 | `create_lora_trainer(base_model, rank=32, seed=None, train_mlp=True, train_attn=True, train_unembed=False, user_metadata=None, optimizer=None)` | `LoraTrainer` | 创建训练模型；`optimizer` 只接受 AdamW |
 | `create_lora_trainer_from_state(path, *, base_model=None, rank=None, train_mlp=None, train_attn=None, load_optimizer=None, user_metadata=None)` | `LoraTrainer` | 创建模型并加载 checkpoint |
-| `create_sampler(model_path=None, *, base_model=None, model_id=None, kind="snapshot", record_stability_info=False, deploy_base_model=None, training_model_id=None)` | `Sampler` | 创建采样客户端 |
+| `create_sampler(model_path=None, *, base_model=None, model_id=None, kind="snapshot", record_stability_info=False, deploy_base_model=None, training_model_id=None)` | `Sampler` | 创建采样客户端；只传 `model_path` 时服务端自动从权重元数据识别基座。`deploy_base_model` 与 `training_model_id` 已废弃，将在 `0.4.0` 移除 |
 | `log(message, *, level="info", step=None)` | `None` | 运行日志 |
 | `event(type, *, level="info", code=None, message=None, data=None, step=None)` | `None` | 结构化事件 |
 | `metric(metrics, *, step, stage=None, total=None, timings=None, counters=None)` | `None` | 逐 step 指标 |
@@ -173,6 +173,8 @@ Tinker 拼写：
 ## LoraTrainer
 
 由 `ServiceClient` 创建，不直接构造。
+
+**0.4.0 接口迁移：**原生 `LoraTrainer.create_sampler` 及异步版本将移除，请改用 `ServiceClient.create_sampler`；原生训练器的 `create_sampling_client`、`save_weights_and_get_sampling_client` 及异步版本将移出原生命名空间，继续由 `mind_recursive.tinker.TrainingClient` 提供。`save_weights_and_get_sampler` 保留。当前 0.3.11 保持这些方法的行为。
 
 | 方法 | 返回 | 说明 |
 |---|---|---|

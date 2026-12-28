@@ -1042,6 +1042,9 @@ class LoraTrainer:
     ) -> Any:
         """Create a sampler for this training model's weights.
 
+        Deprecated on native LoraTrainer; removed in 0.4.0. Use
+        ServiceClient.create_sampler with the saved model path instead.
+
         ``kind="snapshot"`` needs a ``model_path`` from :meth:`save_weights`:
         fixed weights, so samples stay comparable across steps.
         ``kind="inflight"`` binds to this live model instead and needs no path
@@ -1089,7 +1092,7 @@ class LoraTrainer:
         ``user_metadata``::
 
             path = trainer.save_weights_only("step-100").result()
-            sampler = trainer.create_sampler(model_path=path)
+            sampler = service.create_sampler(model_path=path)
 
         Blocks on the export, because the path is the sampler's input, and
         returns the :class:`~mind_recursive.sampler.Sampler` rather than a future.
@@ -1149,6 +1152,9 @@ class LoraTrainer:
     ) -> Any:
         """Tinker spelling for :meth:`create_sampler`.
 
+        Deprecated on native LoraTrainer; available in mind_recursive.tinker
+        after 0.4.0. Native code should use ServiceClient.create_sampler.
+
         ``retry_config`` is rejected rather than ignored: retry policy lives on
         the ``ServiceClient`` in this SDK, and silently dropping a caller's
         retry settings would change failure behaviour.
@@ -1163,6 +1169,8 @@ class LoraTrainer:
             record_stability_info=record_stability_info,
         )
 
+    #: Deprecated on native LoraTrainer in 0.4.0; remains available in
+    #: mind_recursive.tinker.TrainingClient.
     #: Tinker's spelling of the ephemeral export. A real alias -- the same
     #: function object -- so the two names cannot drift apart. ``retry_config``
     #: is gone with the old signature: retry policy lives on the
@@ -1501,7 +1509,10 @@ class LoraTrainer:
         kind: SamplerKind = "snapshot",
         record_stability_info: bool = False,
     ) -> Any:
-        """Async twin of :meth:`create_sampler`."""
+        """Async twin of :meth:`create_sampler`; deprecated on native LoraTrainer.
+
+        Removed in 0.4.0; use ServiceClient.create_sampler_async.
+        """
         if kind == "snapshot" and not model_path:
             raise ValueError(
                 "kind='snapshot' samples fixed weights, so it needs a "
@@ -1525,7 +1536,9 @@ class LoraTrainer:
         *,
         kind: SamplerKind = "snapshot",
     ) -> Any:
-        """Async twin of :meth:`create_sampling_client`."""
+        """Async twin of :meth:`create_sampling_client`; deprecated on native
+        LoraTrainer, retained under mind_recursive.tinker in 0.4.0.
+        """
         if retry_config is not None:
             raise TypeError(
                 "retry_config is not supported; set max_retries on ServiceClient"
@@ -1570,6 +1583,8 @@ class LoraTrainer:
             record_stability_info=record_stability_info,
         )
 
+    #: Deprecated on native LoraTrainer; remains available in
+    #: mind_recursive.tinker.TrainingClient in 0.4.0.
     #: Async twin of the Tinker spelling. Same function object, same reasons.
     save_weights_and_get_sampling_client_async = save_weights_and_get_sampler_async
 
