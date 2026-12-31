@@ -12,18 +12,15 @@
 # 采基座
 sampler = sc.create_sampler(base_model="Qwen/Qwen3.8-27B")
 
-# 采保存下来的权重：要带上训练时的 base_model
-sampler = sc.create_sampler(
-    model_path="mint://.../adapters/step-100", base_model="Qwen/Qwen3.8-27B"
-)
+# 采保存下来的权重，由服务端解析基座
+sampler = sc.create_sampler(model_path="mint://.../adapters/step-100")
+base_model = sampler.get_base_model()
 ```
 
-两条路径在服务端都会先在推理平台上新建一个部署：基座采样不再复用已有的公开部署，
-训练权重则要加载到指定基座上。因此 `base_model` 传的是**基座名字**（如
-`Qwen/Qwen3.8-27B`），不是推理平台上的部署 ID；基座采样也要等部署就绪，通常几十秒。
+`get_base_model()` 直接读取 SDK 已知的基座模型名，未知时返回 `None`。异步代码中也用这个同步方法。
 
-采训练权重时，`model_path` 必须和 `base_model` 一起传；只传 `model_path` 会返回 400。
-从 trainer 创建（下一节）会自动带上，推荐用那种写法。
+部署已保存的权重时，可通过 `base_model` 指定目标基座。该参数接受模型名，例如
+`Qwen/Qwen3.8-27B`。创建采样器会等待部署就绪。
 
 ### 从 LoraTrainer
 
@@ -49,7 +46,7 @@ sampler = trainer.create_sampler(kind="inflight")
 | `"snapshot"`（默认） | `base_model` 或 `model_path` 指向的固定权重 | 评测、benchmark |
 | `"inflight"` | 训练模型的当前权重，随 `optim_step` 变化 | on-policy RL，不必每步存 checkpoint |
 
-`"inflight"` 只能从 trainer 创建，因为它需要 `model_id`；它不接受 `base_model` 或
+`"inflight"` 需要传入训练器的 `model_id`；它不接受 `base_model` 或
 `model_path`。
 
 **本版本服务端还不支持 `"inflight"`**，创建时返回 400

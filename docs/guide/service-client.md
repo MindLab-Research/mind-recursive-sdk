@@ -136,6 +136,8 @@ with mr.ServiceClient() as sc:
 
 ## Tinker 拼写
 
+0.4.0 起，以下两个创建方法及其异步版本仅由 `mind_recursive.tinker.ServiceClient` 提供。原生代码请使用右栏方法。
+
 `ServiceClient` 上保留了 Tinker 的创建方法：
 
 | Tinker 拼写 | 原生方法 |

@@ -180,6 +180,8 @@ sampler = trainer.create_sampler(kind="inflight")
 
 ## Tinker 拼写
 
+0.4.0 起，`save_weights_for_sampler` 及异步版本仅由 `mind_recursive.tinker.TrainingClient` 提供。原生代码请用 `save_weights_only`。优化器参数请用 `optim_params`，旧参数 `adam_params` 将在 0.4.0 移除。
+
 | Tinker 拼写 | 原生方法 |
 |---|---|
 | `forward` | `forward_backward(..., forward_only=True)` 的薄壳 |

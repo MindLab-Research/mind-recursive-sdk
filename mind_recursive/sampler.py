@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import warnings
 from collections.abc import AsyncGenerator, Generator
 from concurrent.futures import CancelledError, Future
 from copy import deepcopy
@@ -172,7 +173,12 @@ class Sampler:
 
     @property
     def base_model(self) -> str | None:
-        return self._base_model
+        """Deprecated in 0.3.13. Use get_base_model() before 0.4.0."""
+        warnings.warn(
+            "Sampler.base_model will be removed in 0.4.0; use get_base_model()",
+            FutureWarning, stacklevel=2,
+        )
+        return self.get_base_model()
 
     @property
     def kind(self) -> str:
@@ -575,8 +581,12 @@ class Sampler:
         return response.prompt_logprobs
 
     async def get_base_model_async(self) -> str | None:
-        """Async twin of :meth:`get_base_model`."""
-        return self._base_model
+        """Deprecated in 0.3.13. Use get_base_model() without await."""
+        warnings.warn(
+            "get_base_model_async() will be removed in 0.4.0; use get_base_model() without await",
+            FutureWarning, stacklevel=2,
+        )
+        return self.get_base_model()
 
     def compute_logprobs(
         self,

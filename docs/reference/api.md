@@ -116,6 +116,20 @@ UserClient(
 `chat.completions` 走公网推理入口 `{origin}/v1/*`，其余走平台入口。
 `ResponseObject` 是 `dict` 子类，支持点号访问。这些命名空间暂时只有同步版本。
 
+## 0.3.13 迁移指南
+
+以下原生入口将在 0.4.0 移除。前三行也适用于 `_async` 版本，旧拼写继续由 [Tinker 兼容层](../guide/tinker.md) 提供。
+
+| 旧入口 | 推荐用法 |
+|---|---|
+| `sc.create_lora_training_client(...)` | `sc.create_lora_trainer(...)` |
+| `sc.create_sampling_client(...)` | `sc.create_sampler(...)`，`base_model` 等参数请用关键字传入 |
+| `trainer.save_weights_for_sampler(...)` | `trainer.save_weights_only(...)` |
+| `sampler.base_model`、`await sampler.get_base_model_async()` | `sampler.get_base_model()`，读取本地信息，无需等待 |
+| `optim_step(adam_params=...)`、`optim_step_async(adam_params=...)` | 参数名改为 `optim_params`，也可直接传位置参数 |
+
+`ServiceClient` 的 `require_session`、`next_model_seq`、`next_sampling_seq`、`resolver`、`async_resolver`、`post_proto`、`post_proto_async` 将转为内部实现。查看会话 ID 请读 `sc.session_id`，序号分配、请求提交和结果轮询由 SDK 处理。
+
 ## ServiceClient
 
 ```python
@@ -174,7 +188,7 @@ Tinker 拼写：
 
 由 `ServiceClient` 创建，不直接构造。
 
-**0.4.0 接口迁移：**原生 `LoraTrainer.create_sampler` 及异步版本将移除，请改用 `ServiceClient.create_sampler`；原生训练器的 `create_sampling_client`、`save_weights_and_get_sampling_client` 及异步版本将移出原生命名空间，继续由 `mind_recursive.tinker.TrainingClient` 提供。`save_weights_and_get_sampler` 保留。当前 0.3.11 保持这些方法的行为。
+**0.4.0 接口迁移：**原生 `LoraTrainer.create_sampler` 及异步版本将移除，请改用 `ServiceClient.create_sampler`；原生训练器的 `create_sampling_client`、`save_weights_and_get_sampling_client` 及异步版本将移出原生命名空间，继续由 `mind_recursive.tinker.TrainingClient` 提供。`save_weights_and_get_sampler` 保留。当前 0.3.x 保持这些方法的行为。
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
@@ -247,7 +261,7 @@ sample(
 | 方法 | 返回 | 说明 |
 |---|---|---|
 | `compute_logprobs(prompt, prompt_logprobs_last_n=None)` | `APIFuture[list[float] \| None]` | 一次 `sample` 薄壳，返回 prompt logprobs |
-| `get_base_model()` | `str \| None` | 已知时返回 base model；checkpoint-only sampler 为 `None` |
+| `get_base_model()` | `str \| None` | 返回 SDK 已知的基座模型名，未知时为 `None` |
 | `result()` | `Sampler` | 兼容壳，返回自身 |
 
 属性：`sampling_session_id`、`base_model`、`model_path`、`kind`。

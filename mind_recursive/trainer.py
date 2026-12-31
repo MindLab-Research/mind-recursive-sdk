@@ -232,6 +232,25 @@ def _warn_in_place_load() -> None:
     )
 
 
+def _optim_wire_params(optim_params: AdamParams | None, adam_params: AdamParams | None) -> dict[str, Any]:
+    if optim_params is not None and adam_params is not None:
+        raise ValueError("pass optim_params or adam_params, not both")
+    if adam_params is not None:
+        warnings.warn(
+            "adam_params will be removed in 0.4.0; use optim_params",
+            FutureWarning, stacklevel=3,
+        )
+    params = adam_params if adam_params is not None else optim_params
+    if params is None:
+        params = AdamParams()
+    if not isinstance(params, AdamParams):
+        raise TypeError(
+            "mind_recursive supports AdamParams only; a non-Adam optimizer has no "
+            "wire representation in this SDK"
+        )
+    return params.to_wire()
+
+
 class _TrainingTurn:
     """One ordered submission, possibly a batch of parallel protobuf chunks."""
 
@@ -766,8 +785,7 @@ class LoraTrainer:
             optim_params: Tinker's spelling. This SDK supports Adam only;
                 non-Adam optimizer params have no wire representation here and
                 are rejected locally.
-            adam_params: legacy keyword alias for the same value. Passing both
-                raises, matching upstream.
+            adam_params: deprecated; use optim_params before 0.4.0.
 
         All six :class:`~mind_recursive.types.AdamParams` fields are forwarded
         as given; backend-specific constraints are validated server-side.
@@ -776,17 +794,7 @@ class LoraTrainer:
             A future resolving to the server's response (carries ``grad_norm``
             when the server reports it).
         """
-        if optim_params is not None and adam_params is not None:
-            raise ValueError("pass optim_params or adam_params, not both")
-        params = adam_params if adam_params is not None else optim_params
-        if params is None:
-            params = AdamParams()
-        if not isinstance(params, AdamParams):
-            raise TypeError(
-                "mind_recursive supports AdamParams only; a non-Adam optimizer has no "
-                "wire representation in this SDK"
-            )
-        wire_params = params.to_wire()
+        wire_params = _optim_wire_params(optim_params, adam_params)
         request_id = self._submit_ordered(
             P.PATH_OPTIM_STEP,
             lambda seq: {
@@ -919,10 +927,8 @@ class LoraTrainer:
         :meth:`~mind_recursive.ServiceClient.create_sampler` or deployed. **This is
         the artefact most runs want.**
 
-        One of the two saves. Upstream spells this one
-        ``save_weights_for_sampler``, kept here as an alias; ``_only`` says
-        what you get rather than what you might do with it, which is the part
-        that matters when the other save also produces usable weights.
+        The native alias ``save_weights_for_sampler`` and its async variant are
+        deprecated and move to mind_recursive.tinker.TrainingClient in 0.4.0.
 
         This is the persistent save: pass a name to keep the weights. Reusing a
         name is a conflict unless ``overwrite=True``. ``ephemeral`` is reserved
@@ -1339,17 +1345,7 @@ class LoraTrainer:
         adam_params: AdamParams | None = None,
     ) -> dict[str, Any]:
         """Async twin of :meth:`optim_step`."""
-        if optim_params is not None and adam_params is not None:
-            raise ValueError("pass optim_params or adam_params, not both")
-        params = adam_params if adam_params is not None else optim_params
-        if params is None:
-            params = AdamParams()
-        if not isinstance(params, AdamParams):
-            raise TypeError(
-                "mind_recursive supports AdamParams only; a non-Adam optimizer has no "
-                "wire representation in this SDK"
-            )
-        wire_params = params.to_wire()
+        wire_params = _optim_wire_params(optim_params, adam_params)
         request_id = await self._asubmit_ordered(
             P.PATH_OPTIM_STEP,
             lambda seq: {
@@ -1457,6 +1453,7 @@ class LoraTrainer:
             user_metadata=user_metadata,
         )
 
+    #: Deprecated on native trainers; use save_weights_only_async before 0.4.0.
     save_weights_for_sampler_async = save_weights_only_async
 
     async def save_state_async(
@@ -1618,9 +1615,8 @@ class LoraTrainer:
     #: Async twin of the Tinker spelling. Same function object, same reasons.
     save_weights_and_get_sampling_client_async = save_weights_and_get_sampler_async
 
-    #: Upstream's spelling of the weights-only save. Same function object, so
-    #: the two names cannot drift. ``save_state`` needs no alias: it is the
-    #: upstream name already.
+    #: Deprecated on native trainers; use save_weights_only before 0.4.0.
+    #: Still available on mind_recursive.tinker.TrainingClient.
     save_weights_for_sampler = save_weights_only
 
     def __repr__(self) -> str:

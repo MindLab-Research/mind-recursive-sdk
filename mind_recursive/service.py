@@ -328,6 +328,11 @@ class _SamplingLoop:
 class ServiceClient(CheckpointClient):
     """One training session on the Mind Recursive platform, opened on construction.
 
+    In 0.4.0, create_lora_training_client and create_sampling_client (including
+    async variants) move to mind_recursive.tinker. Use create_lora_trainer
+    and create_sampler. Session checks, sequence allocation, future resolvers
+    and protobuf submission become private; read session_id for the session ID.
+
     Trainers, samplers and the reporter are all created from here and none
     hold a connection of their own. This client owns the transport, the
     session and the billing identity, so closing it is the only cleanup a
@@ -911,8 +916,8 @@ class ServiceClient(CheckpointClient):
             record_stability_info=record_stability_info,
         )
 
-    #: Tinker's spelling of the LoRA creation call. Kept as an alias so the
-    #: safe ``train_unembed=False`` default cannot drift away from it.
+    #: Deprecated on native clients; use create_lora_trainer before 0.4.0.
+    #: Still available on mind_recursive.tinker.ServiceClient.
     create_lora_training_client = create_lora_trainer
 
     def create_sampling_client(
@@ -925,7 +930,7 @@ class ServiceClient(CheckpointClient):
         model_id: str | None = None,
         kind: SamplerKind = "snapshot",
     ) -> Any:
-        """Tinker spelling for :meth:`create_sampler`.
+        """Deprecated on native clients; use create_sampler before 0.4.0.
 
         The first four parameters are positional, matching upstream.
         ``retry_config`` is rejected rather than ignored: retry policy lives on
@@ -995,6 +1000,7 @@ class ServiceClient(CheckpointClient):
             body["user_metadata"] = user_metadata
         return await self._create_trainer_async(P.PATH_CREATE_MODEL, body, lora)
 
+    #: Deprecated on native clients; use create_lora_trainer_async before 0.4.0.
     create_lora_training_client_async = create_lora_trainer_async
 
     async def create_trainer_from_state_async(
@@ -1167,7 +1173,7 @@ class ServiceClient(CheckpointClient):
         model_id: str | None = None,
         kind: SamplerKind = "snapshot",
     ) -> Any:
-        """Async twin of :meth:`create_sampling_client`."""
+        """Deprecated on native clients; use create_sampler_async before 0.4.0."""
         if retry_config is not None:
             raise TypeError(
                 "retry_config is not supported; set max_retries on ServiceClient"
