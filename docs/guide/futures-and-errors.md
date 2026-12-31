@@ -82,6 +82,18 @@ except RequestFailedError as exc:
 
 `RequestFailedError` 携带服务端原文、`category`、`request_id` 和可选业务码 `code`。这里的 `request_id` 是用于轮询的异步任务号。
 
+## 训练请求的顺序
+
+同一 trainer 的同步和异步调用共用训练序号。提交时明确被拒的请求（例如同名保存冲突）
+会把序号留给下一个调用。SDK 仍会抛出原始错误，不会自动覆盖已有产物。
+
+拿到 future 后，即使任务执行失败，序号也已经使用。等待超时可以再次调用该 future 的
+`.result()`。如果提交时发生网络超时、服务端 5xx 或响应丢失，服务端可能已经受理，
+SDK 不会把这个序号分给其他操作。请先核对任务或产物状态，再决定是否继续。
+
+如果并行提交的后续分块可能已入队，而前面的分块没有提交成功，继续训练可能应用不完整的梯度。
+此时 SDK 会阻止该 trainer 继续提交有序请求，请[从检查点创建新 trainer](checkpoints.md)。
+
 ## 训练请求排障
 
 训练与采样接口抛出的 `MindRecursiveError` 保留原始错误文案，并在末尾附带诊断信息（`site`、UTC `timestamp`、`operation`，HTTP 请求失败包含 `status`，异步 future 失败或超时标注实际提交的 `operation` 与 `future_id` 及请求号，不再附加轮询接口自身的 HTTP `200`/`408` 状态码）；非 SDK 异常通过 `Exception.__notes__` 附加同一摘要。摘要最多展示一个请求号，按以下顺序选择：

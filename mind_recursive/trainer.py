@@ -18,7 +18,10 @@ unchanged on every ``optim_step``.
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
 import threading
@@ -27,7 +30,7 @@ import warnings
 from typing import Any, Callable, Sequence
 
 from . import _protocol as P
-from ._errors import ConfigurationError
+from ._errors import APIError, ConfigurationError
 from ._futures import APIFuture, FutureResolver
 from ._proto import encode_forward_backward_request
 from .types import (
@@ -229,6 +232,67 @@ def _warn_in_place_load() -> None:
     )
 
 
+class _TrainingTurn:
+    """One ordered submission, possibly a batch of parallel protobuf chunks."""
+
+    def __init__(self, count: int) -> None:
+        self.ready: Future[int | None] = Future()
+        self._used = [False] * count
+
+    def wait(self) -> int:
+        first = self.ready.result()
+        if first is None:
+            raise RuntimeError(
+                "A parallel training batch left a sequence gap. Create a new trainer "
+                "from a saved checkpoint before submitting more training requests"
+            )
+        return first
+
+    async def wait_async(self) -> int:
+        if not self.ready.done():
+            # Cancellation removes this waiter from the queue. Don't let it
+            # cancel the signal a concurrent predecessor is about to deliver.
+            await asyncio.shield(asyncio.wrap_future(self.ready))
+        return self.wait()
+
+    @contextmanager
+    def sending(self, index: int = 0) -> Iterator[None]:
+        # A lost acknowledgement may still mean the server accepted the task.
+        # Only a definite rejection makes the slot available to another input.
+        self._used[index] = True
+        try:
+            yield
+        except APIError as error:
+            # Both an occupied sequence and a duplicate checkpoint name can
+            # surface as 422. Only the latter leaves this sequence unused.
+            if (
+                error.status is not None
+                and 400 <= error.status < 500
+                and error.status != 408
+                and not error._ambiguous_retry
+                and "resource sequence already exists" not in error.message.lower()
+            ):
+                self._used[index] = False
+            raise
+        except (TypeError, ValueError, RecursionError) as error:
+            if getattr(error, "_mind_recursive_unsent", False):
+                self._used[index] = False
+            raise
+
+    def next_seq(self) -> int | None:
+        first = self.ready.result()
+        if first is None:
+            return None
+        for index, used in enumerate(self._used):
+            if not used:
+                # A later chunk may already be queued. Filling its hole
+                # with unrelated work could apply partial gradients.
+                if any(self._used[index + 1 :]):
+                    return None
+                return first + index
+        return first + len(self._used)
+
+
 class LoraTrainer:
     """A training model inside a session.
 
@@ -251,12 +315,11 @@ class LoraTrainer:
         self._base_model = base_model
         self._lora_config = lora_config
         self._full_training = full_training
-        # seq_id must be >= 1: a 0 trips the server's range check.
-        self._seq = 0
-        self._committed_seq = 0
+        # Queue whole calls locally. Assign wire IDs only at the front of the
+        # queue, once we know which IDs the previous submission actually used.
+        self._next_seq: int | None = 1
+        self._turns: deque[_TrainingTurn] = deque()
         self._sequence_lock = threading.Lock()
-        self._sync_waiters: dict[int, threading.Event] = {}
-        self._async_waiters: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
         self._custom_owner: object | None = None
         self._custom_error: BaseException | None = None
 
@@ -294,9 +357,9 @@ class LoraTrainer:
         """
         return self
 
-    def _reserve_seqs(self, count: int = 1) -> list[int]:
-        if count < 1:
-            raise ValueError(f"seq reservation count must be >= 1, got {count}")
+    @contextmanager
+    def _turn(self, count: int = 1) -> Iterator[_TrainingTurn]:
+        turn = _TrainingTurn(count)
         with self._sequence_lock:
             if self._custom_error is not None:
                 raise RuntimeError(
@@ -305,66 +368,37 @@ class LoraTrainer:
                 ) from self._custom_error
             if self._custom_owner is not None and _CUSTOM_OWNER.get() is not self._custom_owner:
                 raise RuntimeError("A custom loss is in progress on this trainer; wait for it first")
-            start = self._seq + 1
-            self._seq += count
-            return list(range(start, start + count))
-
-    def _next_seq(self) -> int:
-        return self._reserve_seqs(1)[0]
-
-    def _wait_turn_sync(self, min_seq: int) -> None:
-        with self._sequence_lock:
-            if self._committed_seq >= min_seq - 1:
-                return
-            waiter = threading.Event()
-            self._sync_waiters[min_seq] = waiter
-        waiter.wait()
-
-    async def _wait_turn_async(self, min_seq: int) -> None:
-        with self._sequence_lock:
-            if self._committed_seq >= min_seq - 1:
-                return
-            loop = asyncio.get_running_loop()
-            waiter = asyncio.Event()
-            self._async_waiters[min_seq] = (loop, waiter)
-        await waiter.wait()
-
-    def _finish_turn(self, max_seq: int) -> None:
-        sync_waiter: threading.Event | None = None
-        async_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
-        with self._sequence_lock:
-            if max_seq > self._committed_seq:
-                self._committed_seq = max_seq
-            next_min = self._committed_seq + 1
-            sync_waiter = self._sync_waiters.pop(next_min, None)
-            async_waiter = self._async_waiters.pop(next_min, None)
-        if sync_waiter is not None:
-            sync_waiter.set()
-        if async_waiter is not None:
-            loop, ev = async_waiter
-            loop.call_soon_threadsafe(ev.set)
+            if not self._turns:
+                turn.ready.set_result(self._next_seq)
+            self._turns.append(turn)
+        try:
+            yield turn
+        finally:
+            with self._sequence_lock:
+                if self._turns[0] is not turn:
+                    # Cancelled while waiting. The active call still owns the queue.
+                    self._turns.remove(turn)
+                else:
+                    self._turns.popleft()
+                    self._next_seq = turn.next_seq()
+                    if self._turns:
+                        self._turns[0].ready.set_result(self._next_seq)
 
     def _submit_ordered(
         self, endpoint: str, build_body: Callable[[int], dict[str, Any]]
     ) -> str:
-        seq = self._next_seq()
-        body = build_body(seq)
-        self._wait_turn_sync(seq)
-        try:
-            return self._service._submit(endpoint, body)
-        finally:
-            self._finish_turn(seq)
+        with self._turn() as turn:
+            body = build_body(turn.wait())
+            with turn.sending():
+                return self._service._submit(endpoint, body)
 
     async def _asubmit_ordered(
         self, endpoint: str, build_body: Callable[[int], dict[str, Any]]
     ) -> str:
-        seq = self._next_seq()
-        body = build_body(seq)
-        await self._wait_turn_async(seq)
-        try:
-            return await self._service._asubmit(endpoint, body)
-        finally:
-            self._finish_turn(seq)
+        with self._turn() as turn:
+            body = build_body(await turn.wait_async())
+            with turn.sending():
+                return await self._service._asubmit(endpoint, body)
 
     def _begin_custom_loss(self) -> object:
         with self._sequence_lock:
@@ -677,11 +711,8 @@ class LoraTrainer:
             body, encoding = _maybe_compress(body)
         return body, encoding
 
-    def _post_fwdbwd_item(self, item: tuple[bytes, str | None]) -> str:
-        body, encoding = item
-        payload = self._service.post_proto(
-            P.PATH_FORWARD_BACKWARD, body, content_encoding=encoding
-        )
+    @staticmethod
+    def _fwdbwd_request_id(payload: dict[str, Any]) -> str:
         request_id = payload.get("request_id")
         if not request_id:
             raise ConfigurationError(
@@ -698,30 +729,30 @@ class LoraTrainer:
         *,
         parallel: bool,
     ) -> list[str]:
-        seqs = self._reserve_seqs(len(encoded_chunks))
-        prepared = [
-            self._prepare_fwdbwd_payload(
-                seq, chunk, loss_fn, loss_fn_config, forward_only
-            )
-            for seq, chunk in zip(seqs, encoded_chunks)
-        ]
-        self._wait_turn_sync(seqs[0])
-        try:
-            if len(prepared) == 1:
-                return [self._post_fwdbwd_item(prepared[0])]
-            if parallel:
-                workers = min(len(prepared) - 1, 8)
+        count = len(encoded_chunks)
+        with self._turn(count) as turn:
+            first = turn.wait()
+            prepared = [
+                self._prepare_fwdbwd_payload(
+                    first + i, chunk, loss_fn, loss_fn_config, forward_only
+                )
+                for i, chunk in enumerate(encoded_chunks)
+            ]
+
+            def submit(i: int) -> str:
+                body, encoding = prepared[i]
+                with turn.sending(i):
+                    payload = self._service.post_proto(
+                        P.PATH_FORWARD_BACKWARD, body, content_encoding=encoding
+                    )
+                return self._fwdbwd_request_id(payload)
+
+            if parallel and count > 1:
+                workers = min(count - 1, 8)
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    tail_futures = [
-                        pool.submit(self._post_fwdbwd_item, item)
-                        for item in prepared[1:]
-                    ]
-                    tail_ids = [fut.result() for fut in tail_futures]
-                first_id = self._post_fwdbwd_item(prepared[0])
-                return [first_id, *tail_ids]
-            return [self._post_fwdbwd_item(item) for item in prepared]
-        finally:
-            self._finish_turn(seqs[-1])
+                    tail_ids = list(pool.map(submit, range(1, count)))
+                return [submit(0), *tail_ids]
+            return [submit(i) for i in range(count)]
 
     def optim_step(
         self,
@@ -1198,38 +1229,37 @@ class LoraTrainer:
             raise ValueError("forward_backward needs at least one datum")
         encoded_chunks = self._split_encoded_batch(batch)
         parallel = bool(self._service.client_config.parallel_fwdbwd_chunks)
-        seqs = self._reserve_seqs(len(encoded_chunks))
-        prepared = [
-            self._prepare_fwdbwd_payload(
-                seq, chunk, loss_fn, loss_fn_config, forward_only
-            )
-            for seq, chunk in zip(seqs, encoded_chunks)
-        ]
-
-        async def submit(item: tuple[bytes, str | None]) -> str:
-            body, encoding = item
-            payload = await self._service.post_proto_async(
-                P.PATH_FORWARD_BACKWARD, body, content_encoding=encoding
-            )
-            request_id = payload.get("request_id")
-            if not request_id:
-                raise ConfigurationError(
-                    f"forward_backward returned no request_id: {payload!r}"
+        count = len(encoded_chunks)
+        with self._turn(count) as turn:
+            first = await turn.wait_async()
+            prepared = [
+                self._prepare_fwdbwd_payload(
+                    first + i, chunk, loss_fn, loss_fn_config, forward_only
                 )
-            return str(request_id)
+                for i, chunk in enumerate(encoded_chunks)
+            ]
 
-        await self._wait_turn_async(seqs[0])
-        try:
-            if len(prepared) == 1:
-                request_ids = [await submit(prepared[0])]
-            elif parallel:
-                tail_ids = await asyncio.gather(*(submit(item) for item in prepared[1:]))
-                first_id = await submit(prepared[0])
-                request_ids = [first_id, *tail_ids]
+            async def submit(i: int) -> str:
+                body, encoding = prepared[i]
+                with turn.sending(i):
+                    payload = await self._service.post_proto_async(
+                        P.PATH_FORWARD_BACKWARD, body, content_encoding=encoding
+                    )
+                return self._fwdbwd_request_id(payload)
+
+            if parallel and count > 1:
+                # Settle every tail submission before the next turn sees its IDs.
+                results = await asyncio.gather(
+                    *(submit(i) for i in range(1, count)), return_exceptions=True
+                )
+                tail_ids = []
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+                    tail_ids.append(result)
+                request_ids = [await submit(0), *tail_ids]
             else:
-                request_ids = [await submit(item) for item in prepared]
-        finally:
-            self._finish_turn(seqs[-1])
+                request_ids = [await submit(i) for i in range(count)]
 
         resolver = self._service.async_resolver(
             accept=P.PROTO_CONTENT_TYPE,

@@ -89,6 +89,16 @@ def _tcp_keepalive_socket_options() -> list[tuple[int, int, int]]:
     return options
 
 
+def _encode_json(body: Any) -> bytes:
+    try:
+        return json.dumps(body, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as error:
+        # Mark only errors before sending. Decoding an acknowledgement can
+        # raise the same exception types after a task has already been queued.
+        vars(error)["_mind_recursive_unsent"] = True
+        raise
+
+
 def _new_traceparent() -> str:
     """生成标准 W3C traceparent（版本 00，sampled=01），不引入客户端 OTel Exporter。"""
     return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
@@ -297,7 +307,7 @@ class Transport:
         elif json_body is not None:
             headers["Content-Type"] = JSON_CONTENT_TYPE
             # separators: compact, and stable for any fingerprinting upstream.
-            body = json.dumps(json_body, separators=(",", ":")).encode("utf-8")
+            body = _encode_json(json_body)
         else:
             body = None
         if extra_headers:
@@ -314,6 +324,7 @@ class Transport:
             else httpx.USE_CLIENT_DEFAULT
         )
 
+        ambiguous_response = False
         last_error: Exception | None = None
         for attempt in range(budget + 1):
             try:
@@ -351,6 +362,9 @@ class Transport:
                 ):
                     return response
                 if response.status_code in _RETRY_STATUSES and attempt < budget:
+                    # Of the retryable HTTP statuses, only 429 is a clear rejection.
+                    if response.status_code != 429:
+                        ambiguous_response = True
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                     delay = _backoff_delay(attempt, retry_after)
                     log.debug(
@@ -366,6 +380,7 @@ class Transport:
                     time.sleep(delay)
                     continue
                 error = self._to_error(response, method, path)
+                error._ambiguous_retry = ambiguous_response or last_error is not None
                 if training or future is not None:
                     annotate(error, response, path=log_path, future=future)
                 raise error
@@ -569,7 +584,7 @@ class AsyncTransport(Transport):
             body = content
         elif json_body is not None:
             headers["Content-Type"] = JSON_CONTENT_TYPE
-            body = json.dumps(json_body, separators=(",", ":")).encode("utf-8")
+            body = _encode_json(json_body)
         else:
             body = None
         if extra_headers:
@@ -586,6 +601,7 @@ class AsyncTransport(Transport):
             else httpx.USE_CLIENT_DEFAULT
         )
 
+        ambiguous_response = False
         last_error: Exception | None = None
         for attempt in range(budget + 1):
             try:
@@ -623,6 +639,8 @@ class AsyncTransport(Transport):
                 ):
                     return response
                 if response.status_code in _RETRY_STATUSES and attempt < budget:
+                    if response.status_code != 429:
+                        ambiguous_response = True
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                     delay = _backoff_delay(attempt, retry_after)
                     log.debug(
@@ -638,6 +656,7 @@ class AsyncTransport(Transport):
                     await asyncio.sleep(delay)
                     continue
                 error = self._to_error(response, method, path)
+                error._ambiguous_retry = ambiguous_response or last_error is not None
                 if training or future is not None:
                     annotate(error, response, path=log_path, future=future)
                 raise error

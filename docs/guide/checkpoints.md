@@ -59,8 +59,10 @@ SDK 登记产物时会把 `ttl_seconds` 一起上报，控制台「我的模型 
 命名规则：`name` 必须非空，只能包含 ASCII 字母、数字、`-`、`_`、`.`，且不能是
 `.` 或 `..`。SDK 在本地校验，不合法会抛 `ConfigurationError`，不会发请求。
 
-两者都接受 `overwrite=False`：同名保存默认报冲突（`ConflictError`），要覆盖必须
-显式传 `overwrite=True`。
+两种保存默认都拒绝覆盖同名产物。服务端在提交时拒绝同名保存，SDK 会抛出
+`APIError`（HTTP 422）或其子类 `ConflictError`（HTTP 409）。从 0.3.12 起，
+明确被拒的请求不会占用训练序号，可以在同一个 trainer 上换名保存，或显式传
+`overwrite=True` 覆盖。若请求超时或已返回 future，请先[确认提交结果](futures-and-errors.md#训练请求的顺序)。
 
 `ephemeral` 前缀留给 SDK 的临时导出：`save_weights_and_get_sampler()` 每次自动命名
 `ephemeral-<seq>`（每个 trainer 内递增），并带 24 小时 TTL。因此

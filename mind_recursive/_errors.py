@@ -71,6 +71,9 @@ class APIError(MindRecursiveError):
     #: Whether retrying the identical request could plausibly succeed.
     retryable: bool = False
 
+    # An earlier attempt may have been accepted despite this final rejection.
+    _ambiguous_retry: bool = False
+
     def __init__(
         self,
         message: str,
